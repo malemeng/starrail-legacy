@@ -39,7 +39,7 @@ static func start(world, site: Dictionary, lead: Dictionary, flag: int, contract
 		world.engage_ship(lead,guard,actor.id)
 		guard.locked = true
 	lead.locked = true
-	world.event("%s 拉响战斗警报，%d 个模块独立升盾迎战。" % [site.name,assault.nodes.size()])
+	world.event("%s 拉响战斗警报，核心与 %d 个外围防御节点升盾迎战。" % [site.name, maxi(0, assault.nodes.size() - 1)])
 
 static func deploy_modules(world, site: Dictionary, threat_position: Vector2) -> void:
 	var assault: Dictionary = site.assault

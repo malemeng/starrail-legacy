@@ -1,9 +1,17 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Hulls = preload("res://hull_catalog.gd")
 const Industry = preload("res://scripts/economy/industry.gd")
-const Config = preload("res://scripts/campaign/crisis_rules.json")
-static var rules: Dictionary = Config.data
+static var Config: ContentRegistry.CatalogView = ContentRegistry.view("events.crisis_rules")
+static var rules: Dictionary = _init_rules()
+
+static func _init_rules() -> Dictionary:
+	ContentRegistry.subscribe("crises", refresh, 45)
+	return Config.data
+
+static func refresh() -> void:
+	rules = Config.data
 
 static func fleets(world, ids: Array, tag: String) -> Array:
 	var living := []

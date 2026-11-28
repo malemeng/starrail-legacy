@@ -1,10 +1,13 @@
 extends RefCounted
 
-const Config = preload("res://data/economy/industry.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+
+static func _config() -> Dictionary:
+	return ContentRegistry.get_data("economy.industry", {})
 
 ## Opening capital exists once per galaxy. Discovery allocates an existing balance.
 static func establish(world) -> void:
-	var terms: Dictionary = Config.data.station_capital
+	var terms: Dictionary = _config().station_capital
 	var core_ports: int = world.systems.size() + 1 # The second orbital refinery in the mining system.
 	for region in world.systems:
 		core_ports += region.planets.size()
@@ -20,7 +23,7 @@ static func open(world, station: Dictionary, ready: bool) -> void:
 	if not ready or station.owner != 0:
 		return
 	var pools: Dictionary = world.campaign.market_capital
-	var terms: Dictionary = Config.data.station_capital
+	var terms: Dictionary = _config().station_capital
 	var wild: bool = world.systems[station.system].get("wild",false)
 	var key := "frontier" if wild else "core"
 	var capital := mini(int(pools[key]),int(terms.frontier_port if wild else terms.core_port))

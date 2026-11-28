@@ -366,26 +366,53 @@ func delivery(world, station: Dictionary) -> void:
 func show_freight_details(station: Dictionary, current: Dictionary) -> void:
 	var world = game.world
 	game.clear(freight_details)
-	var target: Dictionary = world.ports.get(current.get("target",0),{})
-	var ware := int(current.get("ware",0))
-	var units := int(current.get("quantity",8))
 	var vessel: Dictionary = world.ride()
-	var loaded := 0 if vessel.is_empty() else int(vessel.cargo[ware])
-	var destination: String = "%s · %s" % [world.systems[target.system].name,target.name] if not target.is_empty() else "已失联"
-	hint(freight_details,"%s %d/%d · 收货港 %s" % [world.WARES[ware],loaded,units,destination])
-	var estimate := int(current.get("estimate", -1))
-	var terms := "签约预计货款 ¢%d · " % estimate if estimate >= 0 else ""
-	hint(freight_details,"%s实际货款按到港收购价结算，另付运费 ¢%d。" % [terms,current.get("fee",0)])
-	if loaded < units and not vessel.is_empty() and FreightNotice.at_market(world,vessel,station):
-		var missing := units - loaded
-		game.button(freight_details,"采购缺少的%s（%d）" % [world.WARES[ware],missing],func():
-			game.open_trade_table("station",station.id,false,ware,missing))
-	if not target.is_empty() and target.id != station.id and loaded >= units:
-		game.button(freight_details,"导航至%s" % target.name,func(): game.navigate_to_station(target.id))
+	var orders := FreightNotice.active_list(world)
+	if orders.is_empty():
+		orders = [current]
+	var nav_target: Dictionary = {}
+	for i in orders.size():
+		var order: Dictionary = orders[i]
+		var target: Dictionary = world.ports.get(order.get("target",0),{})
+		var ware := int(order.get("ware",0))
+		var units := int(order.get("quantity",8))
+		var loaded := 0 if vessel.is_empty() else int(vessel.cargo[ware])
+		var destination: String = "%s · %s" % [world.systems[target.system].name,target.name] if not target.is_empty() else "已失联"
+		var prefix := "[%d/%d] " % [i + 1, orders.size()] if orders.size() > 1 else ""
+		hint(freight_details,"%s%s %d/%d · 收货港 %s" % [prefix,world.WARES[ware],loaded,units,destination])
+		var estimate := int(order.get("estimate", -1))
+		var terms := "签约预计货款 ¢%d · " % estimate if estimate >= 0 else ""
+		var escrow := ""
+		if int(order.get("hold_amount", 0)) > 0:
+			escrow += " · 已冻专款 ¢%d" % int(order.get("hold_amount", 0))
+		if int(order.get("deadline", -1)) >= 0:
+			escrow += " · 剩余 %d 天" % maxi(0, int(order.get("deadline", 0)) - world.day)
+		hint(freight_details,"%s实际货款按到港收购价结算，另付运费 ¢%d%s。" % [terms,order.get("fee",0),escrow])
+		if loaded < units and not vessel.is_empty() and FreightNotice.at_market(world,vessel,station):
+			var missing := units - loaded
+			game.button(freight_details,"采购缺少的%s（%d）" % [world.WARES[ware],missing],func():
+				game.open_trade_table("station",station.id,false,ware,missing))
+		if nav_target.is_empty() and not target.is_empty() and target.id != station.id and loaded >= units:
+			nav_target = target
+	if not nav_target.is_empty():
+		game.button(freight_details,"导航至%s" % nav_target.name,func(): game.navigate_to_station(nav_target.id))
 	var checked := FreightNotice.delivery_check(world,station)
-	if not checked.ok and (station.id == target.get("id",0) or vessel.is_empty() or target.is_empty()):
+	var show_reason := vessel.is_empty()
+	for order: Dictionary in orders:
+		var order_target: Dictionary = world.ports.get(order.get("target",0),{})
+		if order_target.is_empty() or station.id == order_target.get("id",0):
+			show_reason = true
+			break
+	if not checked.ok and show_reason:
 		hint(freight_details,checked.reason)
 	game.button(freight_details,"交货",func(): delivery(world,station),checked.ok)
+	if FreightNotice.can_stack(world):
+		var extra := FreightNotice.offer(world,station)
+		if not extra.is_empty():
+			var extra_target: Dictionary = world.ports[extra.target]
+			hint(freight_details,"顺路可叠接：%s · %s 求购 %d 单位%s（预计 ¢%d + 运费 ¢%d）" % [
+				world.systems[extra_target.system].name,extra_target.name,extra.quantity,world.WARES[extra.ware],extra.estimate,extra.fee])
+			game.button(freight_details,"叠接第 2 单",func(): result(FreightNotice.accept(world,extra),"已叠接同方向货运委托。","订单条件已变，请查看最新委托。"))
 
 func port(body: Node) -> void:
 	var world = game.world
@@ -608,7 +635,7 @@ func market(body: Node, station: Dictionary) -> void:
 		heading(body, "运输委托").name = "FreightNotices"
 		freight_details = game.vbox(body)
 		show_freight_details(station,current)
-		game.button(body, "取消当前委托", func(): world.contracts.erase(world.player); game.refresh())
+		game.button(body, "取消当前委托", func(): FreightNotice.cancel(world); game.refresh())
 	if not (Economy.market_open(world,actor,station) if vessel.is_empty() else Economy.allowed(world,vessel,station)):
 		hint(body, "战争或企业禁运导致公开市场关闭。")
 		if not world.is_regular(station):
@@ -693,7 +720,7 @@ func show_freight_board(body: Node, station: Dictionary, current: Dictionary) ->
 			world.contracts[world.player] = {"type": 1}
 			result(true, "已登记赏金委托。"))
 	if not current.is_empty():
-		game.button(body, "取消当前委托", func(): world.contracts.erase(world.player); game.refresh())
+		game.button(body, "取消当前委托", func(): FreightNotice.cancel(world); game.refresh())
 
 func market_updated(port_id: int, ware: int, black: bool) -> void:
 	if game.arena_display_suspended:
@@ -1195,6 +1222,8 @@ func treasury_controls(body: Node, station: Dictionary) -> void:
 	if station.firm != 0:
 		hint(body,"%s · 按当前股东持股比例派发。" % world.firms[station.firm].name)
 	game.button(body,"现在分红　¢%d" % book.payable,func(): result(world.Dividends.settle(world,station)>0,"分红已派发。","目前没有可分配金额。"),book.payable>0)
+	if book.payable <= 0 and not str(book.get("blocked_reason","")).is_empty():
+		hint(body,str(book.blocked_reason))
 
 func open_diagnostics(id: int = 0) -> void:
 	diagnostic_ship = id
@@ -1408,7 +1437,12 @@ func assets(body: Node) -> void:
 			heading(body,"航务局配舰")
 			game.entity_menus.bind(game.title(body,world.HULLS[owned.kind],17,game.GOLD),"ship",ship_id)
 			var quote := Economy.charter_quote(world,ship_id)
-			hint(body,"%s · 登记港 %s · 买断 ¢%d" % [ship_location_text(world,owned),world.ports[quote.port].name,quote.price])
+			if quote.financed:
+				var arrears_note := "（含欠费 ¢%d）" % int(quote.arrears) if int(quote.arrears) > 0 else ""
+				hint(body,"%s · 登记港 %s · 已锁价 ¢%d（已付 ¢%d / 尾款 ¢%d · 第 %d 天计 3%% 融资费 ¢%d%s）" % [
+					ship_location_text(world,owned),world.ports[quote.port].name,quote.locked_price,quote.paid,quote.remaining,quote.next_fee_day,quote.monthly_fee,arrears_note])
+			else:
+				hint(body,"%s · 登记港 %s · 30%% 定金 ¢%d / 买断 ¢%d" % [ship_location_text(world,owned),world.ports[quote.port].name,quote.deposit,quote.price])
 			if actor.loc != 0 and owned.dock == actor.loc and flagship_id != ship_id:
 				game.button(body,"登上配舰",func(): result(world.pilot(ship_id),"已登上航务局配舰。"))
 	owned_ships.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -1654,7 +1688,7 @@ func assets(body: Node) -> void:
 				source_pick.get_selected_id.call() if not stops.is_empty() else 0, target_pick.get_selected_id.call() if not stops.is_empty() else 0), "已更新长期默认行为。"))
 	heading(body, "空 间 站  /  企 业")
 	var build = game.choice(body, world.MODULES)
-	game.button(body, "设计轨道工地", func(): StationDesigner.open(game,"foundation",{},build.selected))
+	game.button(body, "新建空间站（选型号与等级）", func(): StationDesigner.open(game,"foundation",{},build.selected))
 	for port_id in world.ports:
 		var station: Dictionary = world.ports[port_id]
 		if not world.Dividends.can_manage(world, station):
@@ -1662,12 +1696,15 @@ func assets(body: Node) -> void:
 				game.title(body,station.name)
 				hint(body,"%s · 持股 %d 股" % [world.firms[station.firm].name,actor.shares.get(station.firm,0)])
 			continue
-		game.title(body, station.name)
+		var tier_tag := "" if station.has("planet_index") else " · %s" % Economy.StationCatalog.tier_title(station)
+		game.title(body, station.name + tier_tag)
 		treasury_controls(body,station)
 		if not station.has("planet_index"):
-			game.button(body,"空间站布局",func(): StationDesigner.open(game,"layout",station))
+			var slot_cap := Economy.StationCatalog.slot_cap(station)
+			game.button(body,"空间站升级与建筑槽位（%d/%d槽 · 人口%d/%d）" % [station.modules.size(), slot_cap, int(station.pop), int(station.pop_cap)],func(): StationDesigner.open(game,"manage",station))
 		var mgr_label := "站长 %s（你亲自管理）" % world.name_of(station.manager) if station.manager == world.player else "站长 %s" % world.name_of(station.manager)
-		hint(body, "%s  ·  %s" % [mgr_label, "营运中" if station.build == 0 else "施工中"])
+		var state_tag := "施工中" if station.build > 0 else ("升级中" if int(station.get("upgrade_days", 0)) > 0 else "营运中")
+		hint(body, "%s  ·  %s" % [mgr_label, state_tag])
 		var assigned_ships: Array = []
 		for s in world.ships.values():
 			if int(s.get("station_owner", 0)) == port_id:
@@ -1680,9 +1717,6 @@ func assets(body: Node) -> void:
 			hint(body, "隶属舰船：" + "、".join(assigned_ships))
 		if station.build > 0:
 			continue
-		if vessel.get("dock", 0) == station.id and station.extension == -1 and not station.has("planet_index") and station.modules.size() < Economy.Industry.CONSTRUCTION.max_modules:
-			var module = game.choice(body, world.MODULES)
-			game.button(body, "设计扩建",func(): StationDesigner.open(game,"expansion",station,module.selected))
 		var can_appoint_mgr: bool = world.oversees(station.owner) or world.oversees(world.firms.get(station.firm, {}).get("director", 0))
 		if can_appoint_mgr:
 			if station.manager != world.player:

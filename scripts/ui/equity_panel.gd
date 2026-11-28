@@ -100,6 +100,8 @@ func paint(game, body: Node) -> void:
 			var reserve = game.field(policy,str(terms.reserve),10)
 			game.button(policy,"保存",func(): game.hud.result(percent.text.is_valid_int() and reserve.text.is_valid_int() and world.Dividends.configure_company(world,id,percent.text.to_int(),reserve.text.to_int()),"公司分红政策已保存。"))
 			game.button(body,"公司派息　¢%d" % terms.payable,func(): game.hud.result(world.Dividends.settle_company(world,id)>0,"公司分红已派发。"),terms.payable>0)
+			if terms.payable <= 0 and not str(terms.get("blocked_reason","")).is_empty():
+				game.hud.hint(body,str(terms.blocked_reason))
 	else:
 		var site: Dictionary = world.ports[id]
 		var table: Dictionary = world.StationEquity.cap_table(world,site)

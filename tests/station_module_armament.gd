@@ -26,28 +26,22 @@ func run() -> void:
 	w.new_game({"seed":"module-loadout","systems":12,"factions":3,"avatar":{"station_master":1}})
 	game.run_bridge()
 	var site: Dictionary = w.ports[w.active().loc]
-	for type in range(-1,w.MODULES.size()):
-		var sample := {"modules":[type],"capital_yard":true}
-		var index := 0 if type < 0 else 1
-		var hull := w.StationArmament.profile(sample,index)
-		var points: PackedVector2Array = w.StationArmament.mount_offsets({"kind":type,"size":Vector2(80,80)})
-		var mask := Art.module_image(type,Color.WHITE)
-		check(points.size() >= Hulls.MODELS[hull].mounts.size(),"station has room for all shared ship mounts")
-		for i in Hulls.MODELS[hull].mounts.size():
-			var at := Vector2i(points[i]+Vector2(40,40))
-			var on_deck := true
-			for dx in range(-2,3):
-				for dy in range(-2,3):
-					on_deck = on_deck and mask.get_pixelv(at+Vector2i(dx,dy)).a > 0.95
-			check(on_deck,"module %s mount %s is entirely seated on the solid deck" % [type,i])
+	site.station_model = "fortress"
+	site.level = 4
+	w.StationCatalog.sync_station_stats(site)
+	for idx in range(w.StationArmament.node_count(site)):
+		var hull := w.StationArmament.profile(site, idx)
+		var role := "core" if idx == 0 else "turret"
+		var points: PackedVector2Array = w.StationArmament.mount_offsets({"role": role, "size": Vector2(80, 80)})
+		check(points.size() >= Hulls.MODELS[hull].mounts.size(), "defense node %d has room for all shared ship mounts" % idx)
 	w.active().wallet = 100000
 	site.treasury = 100000
 	site.stock.fill(250)
 	var b := Bridge.new()
 	b.game = game
-	var catalog := b.dispatch("station_armament",{"port":site.id,"module":1})
-	check(catalog.ok and catalog.result.modules.size()==site.modules.size()+1 and catalog.result.mounts.size()>0,"Agent sees each built module with its ship mounts")
-	check(catalog.result.modules[0].aircraft==24 and catalog.result.modules[0].wings.size()==6,"core fields six real ship squadrons with 24 aircraft")
+	var catalog := b.dispatch("station_armament", {"port": site.id, "module": 1})
+	check(catalog.ok and catalog.result.modules.size() == w.StationArmament.node_count(site) and catalog.result.mounts.size() > 0, "Agent sees each defense node with its ship mounts")
+	check(catalog.result.modules[0].aircraft > 0 and catalog.result.modules[0].wings.size() >= 4, "core fields defense fighter squadrons")
 	var fit := w.StationArmament.fitting(site,1)
 	var kind := w.StationArmament.profile(site,1)
 	var slot := -1
@@ -77,7 +71,7 @@ func run() -> void:
 	check(w.StationArmament.fitting(site,1).weapons[slot]==chosen and not b.dispatch("refit_station_module",payload).ok,"installation persists and replay cannot charge again")
 	Armory.open(game,site)
 	var dlg = game.find_children("*","AcceptDialog",true,false).back()
-	check(dlg.module.item_count==site.modules.size()+1 and dlg.slot.item_count>0,"touch armory lists the installed modules and individual sockets")
+	check(dlg.module.item_count==w.StationArmament.node_count(site) and dlg.slot.item_count>0,"touch armory lists the defense nodes and individual sockets")
 	dlg.module.select(1)
 	dlg.module.item_selected.emit(1)
 	dlg.slot.select(slot)

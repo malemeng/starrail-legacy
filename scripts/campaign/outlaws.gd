@@ -1,10 +1,18 @@
 extends RefCounted
 
-const Registry = preload("res://data/campaign/outlaws.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+static var Registry: ContentRegistry.CatalogView = ContentRegistry.view("campaign.outlaws")
 const Geometry = preload("res://scripts/models/station_geometry.gd")
 const PIRATES := "rift_pirates"
 const CULT := "ember_cult"
-static var groups: Dictionary = Registry.data
+static var groups: Dictionary = _init_groups()
+
+static func _init_groups() -> Dictionary:
+	ContentRegistry.subscribe("outlaws", refresh, 45)
+	return Registry.data
+
+static func refresh() -> void:
+	groups = Registry.data
 
 static func id_for(ship: Dictionary) -> String:
 	var id: String = ship.get("organization", "")
@@ -79,7 +87,8 @@ static func establish(world) -> void:
 		init_stock[world.Industry.Ware.FUEL] = 24
 		init_stock[world.Industry.Ware.ALLOY] = 12
 		init_stock[world.Industry.Ware.HULL_PARTS] = 6
-		var base := {"group": group, "pos": position, "members": [], "next_muster": 0, "reserve": int(spec.reserve_hulls), "stock": init_stock}
+		var o_spec: Dictionary = Geometry.Catalog.outpost_spec(group)
+		var base := {"group": group, "station_model": String(o_spec.get("model", "truss")), "level": int(o_spec.get("level", 2)), "pos": position, "members": [], "next_muster": 0, "reserve": int(spec.reserve_hulls), "stock": init_stock}
 		region.outlaw_base = base
 		sites[group] = system
 		for slot in spec.fleet.size():

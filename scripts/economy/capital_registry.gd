@@ -1,12 +1,15 @@
 extends RefCounted
 
-const Config = preload("res://data/economy/industry.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const StationEquity = preload("res://scripts/economy/station_equity.gd")
 const LIMIT := 2147483647
 
+static func _config() -> Dictionary:
+	return ContentRegistry.get_data("economy.industry", {})
+
 static func register_site(site: Dictionary) -> void:
 	var value := StationEquity.net_assets(site)
-	var par := int(Config.data.equity.par_value)
+	var par := int(_config().equity.par_value)
 	site.par_value=par
 	site.paid_in_capital=value
 	site.charter_units=maxi(1,value/par)
@@ -74,11 +77,11 @@ static func overview(world, scope: String, id: int) -> Dictionary:
 		offer={}
 	var can_sign: bool = world.Equity.adult(world,world.people.get(signer,{})) and (scope=="company" or (record.build==0 and not record.get("landing_only",false)))
 	var jurisdiction: Dictionary = world.TradeLaw.jurisdiction(world,scope,id)
-	var raw_max := mini(outstanding*int(Config.data.equity.maximum_issue_percent)/100,issued*int(jurisdiction.get("issue_limit",0))/100)
+	var raw_max := mini(outstanding*int(_config().equity.maximum_issue_percent)/100,issued*int(jurisdiction.get("issue_limit",0))/100)
 	if raw_max == 0 and outstanding > 0 and int(jurisdiction.get("issue_limit",0)) > 0:
 		raw_max = 1
 	var max_qty := mini(LIMIT-issued, raw_max)
-	var need := maxi(0,int(Config.data.equity.working_capital)-int(record.treasury))
+	var need := maxi(0,int(_config().equity.working_capital)-int(record.treasury))
 	return {"issued":issued,"outstanding":outstanding,"treasury_units":treasury,"par_value":par,"votes_per_share":1,"net_assets":assets,"unit_price":price,
 		"paid_in_capital":record.paid_in_capital,"share_capital":issued*par,"share_premium":maxi(0,int(record.paid_in_capital)-issued*par),
 		"owned":owned,"holders":rows,"controller":controller,"offer":offer.duplicate(true),"signer":signer,"can_issue":can_sign and world.oversees(signer),
@@ -106,10 +109,10 @@ static func open_offer(world, scope: String, id: int, quantity: int, unit_price:
 	var law: Dictionary = world.TradeLaw.check(world,"issue",scope,id,-1,0,quantity)
 	if not law.allowed:
 		return result(false,law.reason)
-	if request and (world.Politics.opinion(world,facts.signer,world.player)<int(Config.data.equity_orders.minimum_opinion) or (quantity-1)*unit_price>=facts.capital_needed):
+	if request and (world.Politics.opinion(world,facts.signer,world.player)<int(_config().equity_orders.minimum_opinion) or (quantity-1)*unit_price>=facts.capital_needed):
 		return result(false,"签字人拒绝这次增发的规模或条款。")
 	var offer := {"id":world.uid(),"signer":facts.signer,"unit_price":unit_price,"quantity":quantity,"remaining":quantity,
-		"flag":law.flag,"regime":law.regime,"code":world.TradeLaw.jurisdiction(world,scope,id).code,"expires":world.day+int(Config.data.equity.offer_days)}
+		"flag":law.flag,"regime":law.regime,"code":world.TradeLaw.jurisdiction(world,scope,id).code,"expires":world.day+int(_config().equity.offer_days)}
 	entity(world,scope,id).primary_offer=offer
 	return result(true,"发行人已签署公开认购。",offer)
 

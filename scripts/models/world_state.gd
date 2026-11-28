@@ -1,11 +1,12 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Person = preload("res://scripts/models/person_data.gd")
 const Ship = preload("res://scripts/models/ship_data.gd")
 const Industry = preload("res://scripts/economy/industry.gd")
 const StationEquity = preload("res://scripts/economy/station_equity.gd")
 const DiplomaticTrade = preload("res://scripts/economy/diplomatic_trade.gd")
-const StationDesign = preload("res://scripts/models/station_design.gd")
+const StationCatalog = preload("res://scripts/models/station_catalog.gd")
 const Hulls = preload("res://hull_catalog.gd")
 const VERSION := 7
 const TABLES := ["settings", "ports", "people", "factions", "ships", "wrecks", "relations",
@@ -13,9 +14,133 @@ const TABLES := ["settings", "ports", "people", "factions", "ships", "wrecks", "
 const LISTS := ["systems", "chronicle"]
 const NUMBERS := ["day", "player", "next_id", "last_player", "regency", "regent", "core_count"]
 
+static func _catalog_meta() -> Dictionary:
+	return {
+		"ware_ids": Industry.ware_ids(),
+		"module_ids": Industry.module_ids(),
+		"storage_ids": Industry.storage_ids(),
+		"mods": ContentRegistry.active_mods(),
+	}
+
+static func _build_index_map(saved_ids: Variant, current_by_id: Dictionary) -> Array:
+	if not saved_ids is Array:
+		return []
+	var mapping: Array = []
+	for raw_id in saved_ids:
+		mapping.append(int(current_by_id.get(String(raw_id), -1)))
+	return mapping
+
+static func _is_identity_map(mapping: Array, expected_size: int) -> bool:
+	if mapping.size() != expected_size:
+		return false
+	for i in range(mapping.size()):
+		if int(mapping[i]) != i:
+			return false
+	return true
+
+static func _remap_quantity_array(values: Variant, mapping: Array, target_size: int) -> Variant:
+	if not values is Array:
+		return values
+	var remapped: Array = []
+	remapped.resize(target_size)
+	remapped.fill(0)
+	var limit := mini(values.size(), mapping.size())
+	for i in range(limit):
+		var dest := int(mapping[i])
+		if dest >= 0 and dest < target_size and values[i] is int:
+			remapped[dest] += int(values[i])
+	return remapped
+
+static func _remap_index_list(values: Variant, mapping: Array, by_id: Dictionary) -> Variant:
+	if not values is Array:
+		return values
+	var out: Array = []
+	for entry in values:
+		if entry is String:
+			if by_id.has(entry):
+				out.append(int(by_id[entry]))
+		elif entry is int and entry >= 0 and entry < mapping.size():
+			var dest := int(mapping[entry])
+			if dest >= 0:
+				out.append(dest)
+	return out
+
+static func _remap_bookings(bookings: Variant, ware_map: Array) -> void:
+	if not bookings is Dictionary:
+		return
+	var stale: Array = []
+	for ship_id in bookings:
+		var entry: Variant = bookings[ship_id]
+		if entry is Dictionary and entry.get("ware") is int:
+			var old_w: int = entry.ware
+			if old_w >= 0 and old_w < ware_map.size() and int(ware_map[old_w]) >= 0:
+				entry.ware = int(ware_map[old_w])
+			else:
+				stale.append(ship_id)
+	for ship_id in stale:
+		bookings.erase(ship_id)
+
+static func _remap_catalog_indices(copy: Dictionary, target_wares: int) -> void:
+	var meta: Variant = copy.get("catalog_meta")
+	if not meta is Dictionary:
+		return
+	var ware_map := _build_index_map(meta.get("ware_ids"), Industry.WARE_ID)
+	var module_map := _build_index_map(meta.get("module_ids"), Industry.MODULE_ID)
+	var storage_map := _build_index_map(meta.get("storage_ids"), Industry.STORAGE_ID)
+	var remap_wares := not ware_map.is_empty() and not _is_identity_map(ware_map, target_wares)
+	var remap_modules := not module_map.is_empty() and not _is_identity_map(module_map, Industry.MODULES.size())
+	var remap_storage := not storage_map.is_empty() and not _is_identity_map(storage_map, Industry.STORAGE_CAPS.size())
+	if not remap_wares and not remap_modules and not remap_storage:
+		return
+	for port: Variant in copy.ports.values():
+		if not port is Dictionary:
+			continue
+		if remap_wares:
+			for field in ["stock", "black", "build_storage"]:
+				if port.has(field):
+					port[field] = _remap_quantity_array(port[field], ware_map, target_wares)
+			for field in ["imports", "exports"]:
+				if port.has(field):
+					port[field] = _remap_index_list(port[field], ware_map, Industry.WARE_ID)
+			for field in ["inbound", "outbound", "build_inbound"]:
+				if port.has(field):
+					_remap_bookings(port[field], ware_map)
+			if port.get("surface_yields") is Dictionary:
+				var yields := {}
+				for old_w in port.surface_yields:
+					if old_w is int and old_w >= 0 and old_w < ware_map.size() and int(ware_map[old_w]) >= 0:
+						yields[int(ware_map[old_w])] = port.surface_yields[old_w]
+				port.surface_yields = yields
+			if port.get("harvest_carriers") is Dictionary:
+				var carriers := {}
+				for cid in port.harvest_carriers:
+					var old_w: Variant = port.harvest_carriers[cid]
+					if old_w is int and old_w >= 0 and old_w < ware_map.size() and int(ware_map[old_w]) >= 0:
+						carriers[cid] = int(ware_map[old_w])
+				port.harvest_carriers = carriers
+		if remap_storage and port.has("storage_cap"):
+			port.storage_cap = _remap_quantity_array(port.storage_cap, storage_map, Industry.STORAGE_CAPS.size())
+		if remap_modules:
+			if port.has("modules"):
+				port.modules = _remap_index_list(port.modules, module_map, Industry.MODULE_ID)
+			if port.get("module") is int and port.module >= 0 and port.module < module_map.size() and int(module_map[port.module]) >= 0:
+				port.module = int(module_map[port.module])
+	if remap_wares:
+		for ship: Variant in copy.ships.values():
+			if not ship is Dictionary:
+				continue
+			if ship.has("cargo"):
+				ship.cargo = _remap_quantity_array(ship.cargo, ware_map, target_wares)
+			if ship.get("order_queue") is Array:
+				for order in ship.order_queue:
+					if order is Dictionary and order.get("ware") is int:
+						var old_w: int = order.ware
+						if old_w >= 0 and old_w < ware_map.size() and int(ware_map[old_w]) >= 0:
+							order.ware = int(ware_map[old_w])
+
 static func capture(world) -> Dictionary:
 	var data := {"save_version": VERSION, "rng_seed": world.rng.seed, "rng_state": world.rng.state,
-		"succession": world.succession}
+		"succession": world.succession, "catalog_meta": _catalog_meta()}
 	for key in TABLES + LISTS:
 		data[key] = {} if key in ["people","ships"] else world.get(key).duplicate(true)
 	for key in NUMBERS:
@@ -37,7 +162,40 @@ static func capture(world) -> Dictionary:
 			port.yard_work.kind = Hulls.hull_id(port.yard_work.kind)
 	return data
 
-static func decode(data: Dictionary, wares: int) -> Dictionary:
+static func inspect_mods(data: Dictionary) -> Dictionary:
+	var saved_mods: Array = []
+	if data.get("catalog_meta") is Dictionary and data.catalog_meta.get("mods") is Array:
+		saved_mods = data.catalog_meta.mods
+	var current_by_id := {}
+	for m: Dictionary in ContentRegistry.active_mods():
+		current_by_id[String(m.get("id", ""))] = String(m.get("version", "0.0.0"))
+	var saved_by_id := {}
+	var missing: Array = []
+	var version_changed: Array = []
+	for m: Variant in saved_mods:
+		if not m is Dictionary:
+			continue
+		var mid := String(m.get("id", ""))
+		var mver := String(m.get("version", "0.0.0"))
+		if mid.is_empty():
+			continue
+		saved_by_id[mid] = mver
+		if not current_by_id.has(mid):
+			missing.append({"id": mid, "version": mver})
+		elif current_by_id[mid] != mver:
+			version_changed.append({"id": mid, "saved": mver, "current": current_by_id[mid]})
+	var added: Array = []
+	for mid in current_by_id:
+		if not saved_by_id.has(mid):
+			added.append({"id": mid, "version": current_by_id[mid]})
+	return {
+		"compatible": missing.is_empty() and version_changed.is_empty(),
+		"missing": missing,
+		"version_changed": version_changed,
+		"added": added,
+	}
+
+static func decode(data: Dictionary, wares: int, allow_fallback: bool = false) -> Dictionary:
 	if data.get("save_version") != VERSION or not data.get("succession") is bool:
 		return {}
 	for key in TABLES:
@@ -62,6 +220,7 @@ static func decode(data: Dictionary, wares: int) -> Dictionary:
 	if not data.succession and not data.people.has(data.player):
 		return {}
 	var copy := data.duplicate(true)
+	_remap_catalog_indices(copy, wares)
 	for system in copy.systems.size():
 		var region: Variant = copy.systems[system]
 		if not region is Dictionary or not region.get("pos") is Vector2 or not region.get("ports") is Array:
@@ -123,11 +282,22 @@ static func decode(data: Dictionary, wares: int) -> Dictionary:
 		if port.has("last_dividend_day") and (not port.last_dividend_day is int or port.last_dividend_day > copy.day):
 			return {}
 		var reserved_cash := 0
+		var contract_holds := {}
+		for c_val in copy.contracts.values():
+			if c_val is Dictionary and int(c_val.get("type",-1)) == 0:
+				var h_id := int(c_val.get("hold_id",0))
+				if h_id > 0 and int(c_val.get("target",0)) == id:
+					contract_holds[h_id] = true
+				for extra in c_val.get("stacked",[]):
+					if extra is Dictionary and int(extra.get("type",-1)) == 0:
+						var eh_id := int(extra.get("hold_id",0))
+						if eh_id > 0 and int(extra.get("target",0)) == id:
+							contract_holds[eh_id] = true
 		for borrower in port.cash_holds:
 			var booking: Dictionary = copy.ships.get(borrower,{}).get("reservation",{})
 			if not borrower is int or not port.cash_holds[borrower] is int or port.cash_holds[borrower] <= 0:
 				return {}
-			if id not in [booking.get("payer",0),booking.get("target",0)]:
+			if not contract_holds.has(borrower) and id not in [booking.get("payer",0),booking.get("target",0)]:
 				return {}
 			reserved_cash += int(port.cash_holds[borrower])
 		if reserved_cash > port.treasury:
@@ -172,7 +342,11 @@ static func decode(data: Dictionary, wares: int) -> Dictionary:
 			if not hull is String:
 				return {}
 			var kind := Hulls.kind_for_id(hull)
-			if kind < 0 or not port.hulls[hull] is int or port.hulls[hull] < 0:
+			if kind < 0:
+				if allow_fallback:
+					continue
+				return {}
+			if not port.hulls[hull] is int or port.hulls[hull] < 0:
 				return {}
 			inventory[kind] = port.hulls[hull]
 		port.hulls = inventory
@@ -180,30 +354,44 @@ static func decode(data: Dictionary, wares: int) -> Dictionary:
 			return {}
 		var orders: Array = []
 		for hull in port.production_orders:
-			if not hull is String or Hulls.kind_for_id(hull) < 0:
+			if not hull is String:
 				return {}
-			orders.append(Hulls.kind_for_id(hull))
+			var order_kind := Hulls.kind_for_id(hull)
+			if order_kind < 0:
+				if allow_fallback:
+					continue
+				return {}
+			orders.append(order_kind)
 		port.production_orders = orders
 		if port.has("yard_work"):
 			var work: Variant = port.yard_work
-			if not work is Dictionary or not work.get("kind") is String or Hulls.kind_for_id(work.kind) < 0:
+			if not work is Dictionary or not work.get("kind") is String:
 				return {}
-			if not work.get("hours") is int or not work.get("required") is int or work.hours <= 0 or work.hours >= work.required:
-				return {}
-			work.kind = Hulls.kind_for_id(work.kind)
+			var work_kind := Hulls.kind_for_id(work.kind)
+			if work_kind < 0:
+				if allow_fallback:
+					port.erase("yard_work")
+				else:
+					return {}
+			else:
+				if not work.get("hours") is int or not work.get("required") is int or work.hours <= 0 or work.hours >= work.required:
+					return {}
+				work.kind = work_kind
 		for counter in ["yard_hours","yard_labor_day"]:
 			if port.has(counter) and (not port[counter] is int or port[counter] < 0):
 				return {}
 		if not Industry.valid_station(port, Hulls.MODELS.size()):
 			return {}
-		if port.has("design_cells"):
-			if port.get("module",-1) not in range(Industry.MODULES.size()) or port.get("extension",-1) not in range(-1,Industry.MODULES.size()):
+		port.erase("design_cells")
+		if not port.has("planet_index"):
+			if port.has("station_model") and (not port.station_model is String or not StationCatalog.valid_model(port.station_model)):
+				if allow_fallback:
+					port.station_model = StationCatalog.DEFAULT_MODEL
+				else:
+					return {}
+			if port.has("level") and (not port.level is int or not StationCatalog.valid_level(port.level)):
 				return {}
-			if port.get("expansion",0) > 0 and port.get("extension",-1) < 0:
-				return {}
-			var cells: Variant = port.design_cells
-			if not cells is Array or cells.size() != StationDesign.kinds(port).size() or not StationDesign.issue(cells).is_empty():
-				return {}
+			StationCatalog.sync_station_stats(port)
 	for id in copy.ships:
 		var raw: Variant = copy.ships[id]
 		if not raw is Dictionary or raw.get("id") != id:
@@ -220,7 +408,7 @@ static func decode(data: Dictionary, wares: int) -> Dictionary:
 		if raw.get("owner",0) != 0 and raw.has("station_owner") and copy.ports.has(raw.station_owner):
 			# Older private duty appointments also set the station's ownership marker.
 			raw.erase("station_owner")
-		var ship := Ship.decode(raw, wares)
+		var ship := Ship.decode(raw, wares, allow_fallback)
 		if ship.is_empty() or ship.get("system", -1) not in range(copy.systems.size()):
 			return {}
 		var principal: int = copy.firms.get(ship.get("firm",0),{}).get("director",ship.get("owner",0))

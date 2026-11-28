@@ -1,13 +1,25 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Hulls = preload("res://hull_catalog.gd")
 const Ordnance = preload("res://scripts/battle/system_ordnance.gd")
-static var profiles: Dictionary = Hulls.read_catalog("res://scripts/battle/ship_systems.json")
+static var profiles: Dictionary = _load_profiles()
 const FALLBACK := {"boost":"maneuveringjets","phase":"displacer","burst":"ammofeed","repair":"construction_swarm"}
 
 const UNFITTED := {"id":"","label":"未配备舰载系统","name":"","effect":"none","description":"该舰体没有主动舰载系统。","duration":0.0,"cool":0.0,"flux":0.0}
 const INACTIVE := {}
-static var by_hull: Array[Dictionary] = build_hull_profiles()
+static var by_hull: Array[Dictionary] = _init_hull_profiles()
+
+static func _load_profiles() -> Dictionary:
+	return ContentRegistry.get_copy("fleet.ship_systems", {})
+
+static func _init_hull_profiles() -> Array[Dictionary]:
+	ContentRegistry.subscribe("battle_abilities", refresh, 40)
+	return build_hull_profiles()
+
+static func refresh() -> void:
+	profiles = _load_profiles()
+	by_hull = build_hull_profiles()
 
 static func build_hull_profiles() -> Array[Dictionary]:
 	var indexed: Array[Dictionary] = []

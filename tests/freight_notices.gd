@@ -21,6 +21,7 @@ func _initialize() -> void:
 
 func run() -> void:
 	check_offers()
+	check_escrow_and_expiry()
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
 	root.size = Vector2i(1440,900)
 	game = Game.instantiate()
@@ -125,6 +126,75 @@ func check_offers() -> void:
 	dest.treasury = treasury
 	check(Notice.offer(world,source)==notice,"restoring capacity and solvency makes the real demand available again")
 
+func check_escrow_and_expiry() -> void:
+	var world := World.new()
+	world.new_game(OPTIONS)
+	var ship := world.ride()
+	var source: Dictionary = world.ports[world.systems[2].ports[0]]
+	world.berth(ship,source.id)
+	var notice := Notice.offer(world,source)
+	if not check(not notice.is_empty(),"escrow test obtains a valid freight offer"):
+		return
+	var dest: Dictionary = world.ports[notice.target]
+	var ware: int = notice.ware
+	var units: int = notice.quantity
+	var avail_before: int = world.Treasury.available(dest)
+	var space_before: int = Industry.space(dest,ware)
+	check(Notice.accept(world,notice),"accepting reserves escrow funds and warehouse space")
+	var order: Dictionary = world.contracts.get(world.player,{})
+	var hold_id := int(order.get("hold_id",0))
+	var hold_amount := int(order.get("hold_amount",0))
+	var deadline := int(order.get("deadline",-1))
+	check(hold_id > 0 and hold_amount > 0 and deadline == world.day + int(notice.days) * 2 + 45,
+		"signed order records positive hold_id, hold_amount and generous deadline")
+	check(int(dest.cash_holds.get(hold_id,0)) == hold_amount and world.Treasury.available(dest) == avail_before - hold_amount,
+		"accepting locks escrow in destination cash_holds and reduces uncommitted funds")
+	check(dest.inbound.has(hold_id) and Industry.space(dest,ware) == space_before - units,
+		"accepting reserves destination inbound storage space")
+	# Manual cancel releases both cash_holds and inbound without trust penalty
+	var trust_before: int = world.faction_trust(dest.flag,world.player)
+	check(Notice.cancel(world) and not world.contracts.has(world.player),"manual cancel clears player contract")
+	check(not dest.cash_holds.has(hold_id) and not dest.inbound.has(hold_id) and world.Treasury.available(dest) == avail_before and Industry.space(dest,ware) == space_before,
+		"manual cancel releases both cash_holds and inbound space")
+	check(world.faction_trust(dest.flag,world.player) == trust_before,"manual cancel does not penalize faction trust")
+	# Re-accept and test price-surge capped settlement when station has zero free cash outside escrow
+	check(Notice.accept(world,notice),"re-accepting succeeds after cancel")
+	order = world.contracts[world.player]
+	hold_id = int(order.hold_id)
+	hold_amount = int(order.hold_amount)
+	# Drain all free cash leaving only the escrowed hold_amount
+	dest.treasury = hold_amount
+	# Make market price surge by emptying destination stock
+	dest.stock[ware] = 0
+	ship.cargo[ware] = units
+	world.berth(ship,dest.id)
+	var surged_invoice: Dictionary = Industry.lot_invoice(dest,ware,units,false,world.active().origin)
+	var check_capped := Notice.delivery_check(world,dest)
+	check(check_capped.ok,"escrowed order can still deliver even when market price surges above free cash")
+	var wallet_before: int = world.active().wallet
+	var paid := Notice.deliver(world,dest)
+	check(paid > 0 and world.active().wallet == wallet_before + paid and dest.treasury >= 0 and not dest.cash_holds.has(hold_id) and not dest.inbound.has(hold_id),
+		"capped delivery settles within escrowed balance without printing money and releases holds")
+	check(int(surged_invoice.base) + int(notice.fee) <= hold_amount or dest.treasury == 0,
+		"if surged cost exceeded escrow, settlement consumes exactly available escrow")
+	# Test timeout expiry releases holds and deducts -3 faction trust
+	world.berth(ship,source.id)
+	dest.treasury = avail_before
+	dest.stock[ware] = 0
+	var notice2 := Notice.offer(world,source)
+	if check(not notice2.is_empty(),"can accept a fresh offer for timeout test"):
+		var dest2: Dictionary = world.ports[notice2.target]
+		check(Notice.accept(world,notice2),"accepts second offer for timeout test")
+		var order2: Dictionary = world.contracts[world.player]
+		var hold2 := int(order2.hold_id)
+		var trust2: int = world.faction_trust(dest2.flag,world.player)
+		world.day = int(order2.deadline) + 1
+		Notice.daily(world)
+		check(not world.contracts.has(world.player) and not dest2.cash_holds.has(hold2) and not dest2.inbound.has(hold2),
+			"expired freight notice is automatically cleared and releases cash_holds and inbound")
+		check(world.faction_trust(dest2.flag,world.player) == trust2 - 3,
+			"expired freight notice deducts 3 faction trust")
+
 func find_button(container: Node, caption: String) -> Button:
 	for button: Button in container.find_children("*","Button",true,false):
 		if button.is_visible_in_tree() and button.text.begins_with(caption):
@@ -217,8 +287,9 @@ func board_and_delivery() -> void:
 	if not await click(game.body,"接运输委托"):
 		return
 	var accepted := settlement_state(world,dest)
-	check(accepted.orders.get(world.player,{})==notice and find_button(game.body,"交货").disabled and not Notice.accept(world,notice),
-		"signing registers a single job with delivery unavailable at the origin")
+	var signed_order: Dictionary = accepted.orders.get(world.player,{})
+	check(Notice._same_order(signed_order,notice) and int(signed_order.get("hold_id",0)) > 0 and find_button(game.body,"交货").disabled and not Notice.accept(world,notice),
+		"signing registers a single job with escrow hold and delivery unavailable at the origin")
 	before.orders = accepted.orders
 	check(accepted==before,"signing has no cash, stock or accounting effect")
 	rejected_delivery(world,dest,"remote delivery cannot debit the buyer or move cargo")
@@ -236,7 +307,7 @@ func board_and_delivery() -> void:
 	var loaded: bool = saved and game.load_game(save_path)
 	if FileAccess.file_exists(save_path):
 		DirAccess.remove_absolute(save_path)
-	if not check(loaded and world.contracts.get(world.player,{})==notice and world.ride().cargo[ware]==before.cargo[ware]+units,"the signed manifest and bought cargo survive an actual save and reload"):
+	if not check(loaded and Notice._same_order(world.contracts.get(world.player,{}),notice) and int(world.contracts.get(world.player,{}).get("hold_id",0)) == int(signed_order.hold_id) and world.ride().cargo[ware]==before.cargo[ware]+units,"the signed manifest, escrow hold and bought cargo survive an actual save and reload"):
 		return
 	game.set_physics_process(false)
 	dest = world.ports[notice.target]
@@ -257,9 +328,10 @@ func board_and_delivery() -> void:
 	ship.cargo[ware] -= 1
 	rejected_delivery(world,dest,"a missing unit leaves the entire invoice and the job intact","还缺 1 单位")
 	ship.cargo[ware] += 1
+	var active_hold := int(world.contracts.get(world.player,{}).get("hold_id",0))
 	var group: int = Industry.STORAGE[ware]
 	var capacity: int = dest.storage_cap[group]
-	dest.storage_cap[group] -= Industry.space(dest,ware) - (units-1)
+	dest.storage_cap[group] -= Industry.space(dest,ware,active_hold) - (units-1)
 	rejected_delivery(world,dest,"insufficient buyer storage cannot produce a partial sale","仓容还差 1 单位")
 	dest.storage_cap[group] = capacity
 	dest.blockaded = true
@@ -271,7 +343,8 @@ func board_and_delivery() -> void:
 	world.refresh_tariffs(dest.system)
 	var invoice: Dictionary = world.Economy.trade_invoice(world,dest,ware,-units)
 	var funds: int = dest.treasury
-	dest.treasury = invoice.base+int(notice.fee)-1
+	var reserved: int = funds - int(world.Treasury.available(dest,active_hold))
+	dest.treasury = invoice.base+int(notice.fee)+reserved-1
 	rejected_delivery(world,dest,"even one credit short of the full fee prevents all settlement","还差 ¢1")
 	game.refresh()
 	await process_frame

@@ -127,6 +127,17 @@ $session = Join-Path $env:TEMP ('starrail-agent-' + [Guid]::NewGuid().ToString('
 
 传入一个仅供本机可信程序访问的空目录，使用绝对路径。无窗口启动参数为 `--headless -- --agent-dir=<绝对路径>`，可见观战为 `-- --agent-dir=<绝对路径> --agent-watch`。`ready.json` 的 `watch` 字段表明是否启用了实时旁观。将 UTF-8 JSON `{"id":"唯一请求ID","action":"observe","args":{}}` 写到临时文件，再在同目录原子更名为 `request.json`。读取 `response.json`，核对 `id` 并删除响应后，再发下一条。一条观战命令执行期间 `request.json` 会持续存在。客户端超时后先检查该请求及回执，再决定下一步。
 
+## 协议 3（本地 HTTP / MCP / 精简观测 / 批处理）
+
+在完全兼容协议 2 文件桥的同时，启动代理会话后 `ready.json` 会额外公布仅监听本机回环的 `http_url`、`mcp_url` 与会话 `token`（支持 `--agent-port=<端口>` 指定端口，请求头携带 `Authorization: Bearer <token>` 或 `X-Agent-Token: <token>`）：
+
+- **`GET /health`**：无需鉴权，返回当前协议版本、是否开局与游戏天数。
+- **`GET /schema`**：返回当前场景下可用动作的自描述列表与参数 JSON Schema（也可通过动作 `describe_actions` 查询）。
+- **`POST /rpc`**：提交 `{"action":"...","args":{...},"state_mode":"summary"}` 执行单条动作，或直接提交 `{"steps":[...]}` 顺序批处理（最多 16 步，默认遇错即停）。
+- **`POST /mcp`**：标准 MCP JSON-RPC 2.0 端点（支持 `initialize`、`tools/list`、`tools/call`），外部 IDE Agent 可直接连接运行中的游戏。
+- **分域按需观测与精简回执**：`observe` 支持传 `scope` 数组（`summary`、`market`、`fleet`、`stations`、`catalog`、`politics`、`equity`、`mods`、`full`）；协议 3 动作默认返回 `summary` 与变更字段 `changed`（可选 `state_mode`: `summary` / `delta` / `full` / `none`），错误回执附带可恢复的 `hint` 与 `suggested_actions`。
+- **新空间站与扩展包动作**：新增 `station_catalog`（查询构型、1–5 级参数与模块目录）、`upgrade_station`（支持 `preview:true` 试算及发起空间站升级）、`list_mods`（查询 `ContentRegistry` 已加载扩展包与目录代次）与 `batch`。内置托管与多 Agent 竞技场已切换为进程内零磁盘直调与协议 3 精简回执。
+
 ## 验证
 
 在工程目录执行 `verify_agent.ps1`，它启动导出的 EXE，用实际桥接指令跑两次同种子跨星系交付和一次实时舰战。回归不读写真实玩家存档。

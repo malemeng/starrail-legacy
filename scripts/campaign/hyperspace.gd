@@ -1,6 +1,7 @@
 extends RefCounted
 
-const Rules = preload("res://data/campaign/hyperspace.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+static var Rules: ContentRegistry.CatalogView = ContentRegistry.view("campaign.hyperspace")
 
 static func cruise_speed(hull: Dictionary) -> float:
 	return float(Rules.data.cruise_speed) * hull.speed

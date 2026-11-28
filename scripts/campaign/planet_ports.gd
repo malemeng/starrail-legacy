@@ -1,8 +1,9 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Celestial = preload("res://celestial.gd")
 const Industry = preload("res://scripts/economy/industry.gd")
-const Profiles = preload("res://data/campaign/planet_ports.json")
+static var Profiles: ContentRegistry.CatalogView = ContentRegistry.view("campaign.planet_ports")
 const StationGeometry = preload("res://scripts/models/station_geometry.gd")
 
 static func outward(planet: Dictionary) -> Vector2:

@@ -1,6 +1,7 @@
 extends CanvasLayer
 
-const Topics = preload("res://data/campaign/glossary.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+static var Topics: ContentRegistry.CatalogView = ContentRegistry.view("campaign.glossary")
 var panel := PanelContainer.new()
 var column := VBoxContainer.new()
 var history: Array[String] = []

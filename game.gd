@@ -2136,10 +2136,10 @@ func save_game(path: String, silent: bool = false) -> bool:
 		say("已保存航区。")
 	return true
 
-func load_game(path: String) -> bool:
+func load_game(path: String, allow_fallback: bool = false) -> bool:
 	if cli_agent_mode:
 		return false
-	if not Saves.read(world, path):
+	if not Saves.read(world, path, allow_fallback):
 		say("读取失败。请选择本版本创建的有效存档。")
 		return false
 	if arena != null and arena.active:

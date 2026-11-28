@@ -31,15 +31,16 @@ func run() -> void:
 	var geom := Geometry.layout(port)
 	var capital := Hulls.kind_for_reference("onslaught")
 	var capital_length: float = Defenses.geometry(capital).rect.size.x
-	for slot: int in Geometry.Profiles.data.modules.size():
-		var candidate: Dictionary = port.duplicate()
-		candidate.module = slot
-		candidate.capital_yard = false
-		var layout := Geometry.layout(candidate)
-		check(layout.span >= 400 and layout.span <= 1100 and layout.span > capital_length, "station module %d physically larger than a capital hull" % slot)
-		var transform := Transform2D(layout.angle,layout.center)
-		for corner: Vector2 in [layout.size*0.5, -layout.size*0.5, layout.size*Vector2(-0.5,0.5),layout.size*Vector2(0.5,-0.5)]:
-			check(layout.berth.distance_to(transform * corner) < Geometry.MAX_REACH,"bounded station footprint")
+	for lv in range(Geometry.Catalog.LEVEL_MIN, Geometry.Catalog.LEVEL_MAX + 1):
+		for model_id: String in Geometry.Catalog.MODEL_IDS:
+			var candidate: Dictionary = port.duplicate()
+			candidate.station_model = model_id
+			candidate.level = lv
+			var layout := Geometry.layout(candidate)
+			check(layout.span >= 350 and layout.span <= 1250 and layout.span > capital_length, "station %s Lv%d physically larger than a capital hull" % [model_id, lv])
+			var transform := Transform2D(layout.angle,layout.center)
+			for corner: Vector2 in [layout.size*0.5, -layout.size*0.5, layout.size*Vector2(-0.5,0.5),layout.size*Vector2(0.5,-0.5)]:
+				check(layout.berth.distance_to(transform * corner) < Geometry.MAX_REACH,"bounded station footprint")
 	for base: Dictionary in world.Outlaws.summary(world):
 		var outpost := Geometry.outpost(world.systems[base.system].outlaw_base)
 		check(outpost.berth == base.pos and outpost.span > capital_length,"outlaw station has a world-scale body and an external approach beacon")

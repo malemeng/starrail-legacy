@@ -1,8 +1,10 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+const ExprRuntime = preload("res://scripts/core/expr_runtime.gd")
 const Industry = preload("res://scripts/economy/industry.gd")
-const Responses = preload("res://data/campaign/event_responses.json")
-const Sector = preload("res://data/campaign/sector.json")
+static var Responses: ContentRegistry.CatalogView = ContentRegistry.view("events.responses")
+static var Sector: ContentRegistry.CatalogView = ContentRegistry.view("campaign.sector")
 const LEGACY_HOOKS := {"dock": ["on_dock_regular_port", "on_dock_wild_port"], "trade": ["on_trade"],
 	"monthly": ["on_monthly_pulse"], "battle": ["on_battle_victory"], "succession": ["on_succession"], "jump": ["on_hyperspace_jump"]}
 const ACTIONS := ["on_dock_regular_port", "on_dock_wild_port", "on_trade", "on_monthly_pulse",
@@ -40,6 +42,8 @@ static func valid_conditions(conditions: Variant) -> bool:
 				if not value is bool or not value: return false
 			"wild_system", "docked":
 				if not value is bool: return false
+			"expr":
+				if not ExprRuntime.validate(value).ok: return false
 			_:
 				return false
 	return true
@@ -89,14 +93,7 @@ static func valid_template(row: Dictionary) -> bool:
 		return mod is Dictionary and valid_conditions(mod.get("condition")) and number(mod.get("factor"), 0.001, 100, false))
 
 static func authored() -> Array:
-	var files := ResourceLoader.list_directory("res://data/events")
-	files.sort()
-	var rows := []
-	for file in files:
-		if file.ends_with(".json"):
-			var resource: JSON = load("res://data/events/" + file)
-			rows.append_array(resource.data)
-	return rows
+	return ContentRegistry.get_copy("events.authored", [])
 
 # External fleet packs using the original two-button format share the same dispatcher.
 static func from_legacy(row: Dictionary) -> Dictionary:
@@ -166,6 +163,12 @@ static func unavailable(world, context: Dictionary, conditions: Dictionary) -> S
 					return "战利舰已不在名下"
 				if key == "prize_capacity_gte" and world.Hulls.crew_limits(prize.kind).y - prize.crew < int(value):
 					return "战利舰空余铺位不足"
+			"expr":
+				var ship := source_ship(world, context)
+				var port: Dictionary = world.ports.get(context.get("port", ship.get("dock", 0)), {})
+				var ok := ExprRuntime.eval_bool(String(value), {"world": world, "actor": actor, "ship": ship, "station": port}, false)
+				if not ok:
+					return "未满足事件条件"
 			_:
 				return "未知事件条件"
 	return ""

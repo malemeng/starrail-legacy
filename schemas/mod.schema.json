@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/mod.schema.json",
+  "title": "Starrail Legacy Mod Manifest",
+  "description": "Manifest file (mod.json) for a Starrail Legacy expansion pack.",
+  "type": "object",
+  "required": ["id", "version"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+      "description": "Unique ASCII namespace identifier for this pack."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable display name."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$",
+      "description": "Semantic version (e.g. 1.0.0)."
+    },
+    "author": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "game_version": {
+      "type": "string",
+      "description": "Target game version string (e.g. >=0.1.11)."
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+          },
+          {
+            "type": "object",
+            "required": ["id"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+              },
+              "min_version": {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "optional_dependencies": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string" },
+              "min_version": { "type": "string" }
+            }
+          }
+        ]
+      }
+    },
+    "load_after": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "load_before": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

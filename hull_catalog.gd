@@ -1,9 +1,9 @@
 extends RefCounted
 
 enum Size { FRIGATE, DESTROYER, CRUISER, CAPITAL }
-const SizeClasses = preload("res://data/fleet/size_classes.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Industry = preload("res://scripts/economy/industry.gd")
-static var CLASSES: Array = SizeClasses.data
+static var CLASSES: Array = _load_size_classes()
 static var CLASS_NAMES: Array = CLASSES.map(func(tier): return tier.name)
 static var CLASS_SPRITE: Array = CLASSES.map(func(tier): return tier.world_units_per_pixel)
 static var CLASS_RADIUS: Array = CLASSES.map(func(tier): return tier.canvas[0] * tier.world_units_per_pixel * 0.45)
@@ -22,8 +22,31 @@ static var _attachments: Dictionary = {}
 static var _wing_specs: Dictionary = {}
 static var _mod_events: Array = []
 static var COMBAT: Array = []
-static var MODELS: Array = load_models()
+static var MODELS: Array = _init_models()
 static var _references: Dictionary = {}
+
+static func _load_size_classes() -> Array:
+	return ContentRegistry.get_copy("fleet.size_classes", [])
+
+static func _init_models() -> Array:
+	ContentRegistry.subscribe("hull_catalog", refresh, 30)
+	return load_models()
+
+static func refresh() -> void:
+	CLASSES = _load_size_classes()
+	CLASS_NAMES = CLASSES.map(func(tier): return tier.name)
+	CLASS_SPRITE = CLASSES.map(func(tier): return tier.world_units_per_pixel)
+	CLASS_RADIUS = CLASSES.map(func(tier): return tier.canvas[0] * tier.world_units_per_pixel * 0.45)
+	WEAPONS = load_weapons()
+	SLOTS = {}
+	_kind_by_id = {}
+	_kind_by_reference = {}
+	_attachments = {}
+	_wing_specs = {}
+	_mod_events = []
+	COMBAT = []
+	_references = {}
+	MODELS = load_models()
 
 static func read_catalog(path: String) -> Dictionary:
 	var text := FileAccess.get_file_as_string(path)
@@ -34,7 +57,7 @@ static func read_catalog(path: String) -> Dictionary:
 	return parsed.data
 
 static func load_weapons() -> Dictionary:
-	var records := read_catalog("res://data/fleet/weapons.json")
+	var records: Dictionary = ContentRegistry.get_copy("fleet.weapons", {})
 	for key in records:
 		var weapon: Dictionary = records[key]
 		for field in ["type", "mount", "op", "ammo"]:
@@ -64,8 +87,9 @@ static func integer_groups(groups: Array) -> Array:
 	return values
 
 static func load_models() -> Array:
-	var data := read_catalog("res://data/fleet/fleet.json")
-	var flights := read_catalog("res://data/fleet/wing_loadouts.json")
+	var data: Dictionary = ContentRegistry.get_copy("fleet.hulls", {})
+	var flights: Dictionary = ContentRegistry.get_copy("fleet.wing_loadouts", {})
+	var mount_families: Dictionary = ContentRegistry.get_data("fleet.mount_families", {})
 	for item in data.get("attachments", []):
 		convert_module_geometry(item.modules)
 		_attachments[item.reference] = item
@@ -80,7 +104,7 @@ static func load_models() -> Array:
 				wing.payloads.append(flights.weapons[weapon])
 		_wing_specs[wing.id] = wing
 	var models: Array = data.get("models", [])
-	models.append_array(read_catalog("res://data/fleet/local_ships.json").models)
+	models.append_array(ContentRegistry.get_copy("fleet.local_ships", {}).get("models", []))
 	ModRegistry.read_packs(models, _mod_events, WEAPONS)
 	var reference := Industry.reference_port()
 	for kind in range(models.size()):
@@ -104,7 +128,7 @@ static func load_models() -> Array:
 		combat.groups = integer_groups(combat.groups)
 		var keys: Array[String] = []
 		for slot in model.mounts:
-			slot.accepts = ModRegistry.MountFamilies.data[slot.family].accepts
+			slot.accepts = mount_families[slot.family].accepts
 			slot.offset = local_point(slot.offset)
 			slot.size = int(slot.size)
 			var global_key: String = model.id + "/" + slot.id
@@ -157,7 +181,7 @@ static func slot_spec(kind: int, index: int) -> Dictionary:
 
 static func manifest() -> Dictionary:
 	if _references.is_empty():
-		_references = read_catalog("res://data/fleet/manifest.json")
+		_references = ContentRegistry.get_copy("fleet.manifest", {})
 		var by_variant: Dictionary = {}
 		var names: Dictionary = {}
 		var wing_users: Dictionary = {}

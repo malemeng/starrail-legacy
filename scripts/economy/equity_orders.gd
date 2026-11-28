@@ -1,8 +1,15 @@
 extends RefCounted
 
-const Rules = preload("res://data/economy/industry.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Law = preload("res://scripts/campaign/securities_law.gd")
-static var TERMS: Dictionary = Rules.data.equity_orders
+static var TERMS: Dictionary = _init_terms()
+
+static func _init_terms() -> Dictionary:
+	ContentRegistry.subscribe("equity_orders", refresh, 25)
+	return ContentRegistry.get_data("economy.industry", {}).equity_orders
+
+static func refresh() -> void:
+	TERMS = ContentRegistry.get_data("economy.industry", {}).equity_orders
 
 static func book_key(scope: String, id: int) -> String:
 	return "%s:%d" % [scope,id]

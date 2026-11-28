@@ -1,12 +1,22 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Hulls = preload("res://hull_catalog.gd")
 const EventEngine = preload("res://scripts/campaign/event_engine.gd")
-const Rules = preload("res://data/campaign/sector.json")
+static var Rules: ContentRegistry.CatalogView = ContentRegistry.view("campaign.sector")
 const Person = preload("res://scripts/models/person_data.gd")
-static var rules: Dictionary = Rules.data
+static var rules: Dictionary = _init_rules()
 static var entries: Dictionary = {}
 static var events_by_hook: Dictionary = {}
+
+static func _init_rules() -> Dictionary:
+	ContentRegistry.subscribe("society", refresh, 50)
+	return Rules.data
+
+static func refresh() -> void:
+	rules = Rules.data
+	entries.clear()
+	events_by_hook.clear()
 const DEMANDS := {"autonomy":"减税自治", "independence":"独立建国", "claimant":"拥立宣称者", "shareholders":"股东罢免"}
 const CK_PERSONALITY_PAIRS := Person.PERSONALITY_PAIRS
 const CK_CONGENITAL := ["聪慧", "强壮", "魅力非凡"]

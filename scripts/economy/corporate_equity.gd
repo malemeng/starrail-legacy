@@ -1,7 +1,17 @@
 extends RefCounted
 
-const Rules = preload("res://data/economy/industry.json")
-static var CORPORATE_REGIMES := PackedInt32Array(Rules.data.equity.corporate_regimes)
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+static var CORPORATE_REGIMES := _init_regimes()
+
+static func _rules() -> Dictionary:
+	return ContentRegistry.get_data("economy.industry", {})
+
+static func _init_regimes() -> PackedInt32Array:
+	ContentRegistry.subscribe("corporate_equity", refresh, 25)
+	return PackedInt32Array(_rules().equity.corporate_regimes)
+
+static func refresh() -> void:
+	CORPORATE_REGIMES = PackedInt32Array(_rules().equity.corporate_regimes)
 
 static func corporate(regime: int) -> bool:
 	return regime in CORPORATE_REGIMES
@@ -29,8 +39,8 @@ static func establish(world, flag: int) -> int:
 			update_operator(world,site)
 			if site.manager != 0 and site.manager != group.leader and site.manager not in holders:
 				holders.append(site.manager)
-	for i in mini(holders.size(),Rules.data.equity.founding_partners):
-		var amount := int(world.firms[id].issued)*int(Rules.data.equity.partner_percent)/100
+	for i in mini(holders.size(),_rules().equity.founding_partners):
+		var amount := int(world.firms[id].issued)*int(_rules().equity.partner_percent)/100
 		world.people[group.leader].shares[id] -= amount
 		world.people[holders[i]].shares[id] = amount
 	return id
@@ -115,8 +125,8 @@ static func overview(world, firm_id: int) -> Dictionary:
 			var outstanding: int = table.total-int(table.get("treasury_units",0))
 			value += int(table.company_units)*int(world.StationEquity.net_assets(site))/maxi(1,outstanding)
 			market_value += int(table.company_units)*int(world.StationEquity.valuation(site))/maxi(1,outstanding)
-	var pe := int(Rules.data.equity.get("pe_multiple",15))
-	var floor_pct := int(Rules.data.equity.get("min_pb_percent",50))
+	var pe := int(_rules().equity.get("pe_multiple",15))
+	var floor_pct := int(_rules().equity.get("min_pb_percent",50))
 	market_value = maxi(value * floor_pct / 100, market_value + int(firm.get("operating_profit",0)) * pe)
 	var holders := []
 	var votes := supporters(world,firm_id)

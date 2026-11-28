@@ -1,6 +1,7 @@
 extends RefCounted
 
-const Rules = preload("res://data/campaign/securities_laws.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+static var Rules: ContentRegistry.CatalogView = ContentRegistry.view("campaign.securities_laws")
 
 static func realm_code(world, flag: int) -> String:
 	var group: Dictionary = world.factions.get(flag,{})

@@ -1,6 +1,7 @@
 extends RefCounted
 
-const Rules = preload("res://data/campaign/sector.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+static var Rules: ContentRegistry.CatalogView = ContentRegistry.view("campaign.sector")
 
 ## A contact may speak for their private portfolio and an institution in the same market.
 static func profile(world, person_id: int) -> Dictionary:

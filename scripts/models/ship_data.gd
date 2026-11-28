@@ -19,6 +19,9 @@ static func create(id: int, kind: int, owner: int, captain: int, flag: int, syst
 
 static func encode(vessel: Dictionary) -> Dictionary:
 	var data := vessel.duplicate(true)
+	var hull_base := String(Hulls.hull_spec(vessel.kind).get("reference_base", ""))
+	if not hull_base.is_empty():
+		data.hull_base = hull_base
 	data.erase("kind")
 	var mounts := {}
 	for i in range(vessel.fit.weapons.size()):
@@ -35,7 +38,7 @@ static func encode(vessel: Dictionary) -> Dictionary:
 	data.battle.erase("engagement_weapons")
 	return data
 
-static func decode(data: Dictionary, ware_count: int) -> Dictionary:
+static func decode(data: Dictionary, ware_count: int, allow_fallback: bool = false) -> Dictionary:
 	if data.has("charter"):
 		var charter: Variant = data.charter
 		if not charter is Dictionary or not charter.get("operator") is int or not charter.get("port") is int:
@@ -58,6 +61,14 @@ static func decode(data: Dictionary, ware_count: int) -> Dictionary:
 			if not pid is int or pid <= 0:
 				return {}
 	var kind := Hulls.kind_for_id(str(data.get("hull_id", "")))
+	var hull_fell_back := false
+	if kind < 0 and allow_fallback:
+		kind = Hulls.kind_for_reference(str(data.get("hull_base", "")))
+		if kind < 0:
+			kind = Hulls.kind_for_id("beacon_ff")
+		if kind < 0 and Hulls.MODELS.size() > 0:
+			kind = 0
+		hull_fell_back = kind >= 0
 	if kind < 0 or not data.get("fit") is Dictionary or not data.get("battle") is Dictionary:
 		return {}
 	if not data.get("pos") is Vector2 or not data.get("galpos") is Vector2 or not data.get("cargo") is Array:
@@ -72,10 +83,11 @@ static func decode(data: Dictionary, ware_count: int) -> Dictionary:
 			return {}
 	var mounts: Dictionary = data.fit.mounts
 	var spec: Dictionary = Hulls.COMBAT[kind]
-	if mounts.size() != spec.slots.size():
-		return {}
 	var ship := data.duplicate(true)
 	ship.kind = kind
+	if hull_fell_back:
+		ship.hull_id = Hulls.hull_id(kind)
+		ship.hp = minf(float(ship.get("hp", 1.0)), float(Hulls.MODELS[kind].hp))
 	# Rebuild cached weapon ranges and DPS from the current catalog after loading.
 	ship.battle.erase("engagement_weapons")
 	var record: Dictionary = ship.fit
@@ -84,18 +96,36 @@ static func decode(data: Dictionary, ware_count: int) -> Dictionary:
 	record.groups = []
 	ship.battle.cooldowns = []
 	for i in range(spec.slots.size()):
-		var slot_id: String = Hulls.slot_spec(kind, i).id
-		var mount: Variant = mounts.get(slot_id)
-		if not mount is Dictionary or not mount.get("weapon") is String or not mount.get("group") is int:
-			return {}
-		if not typeof(mount.get("cooldown")) in [TYPE_FLOAT, TYPE_INT]:
-			return {}
-		record.weapons.append(mount.weapon)
-		record.groups.append(mount.group)
-		ship.battle.cooldowns.append(mount.cooldown)
+		var slot: Dictionary = Hulls.slot_spec(kind, i)
+		var slot_id: String = slot.id
+		if not hull_fell_back and mounts.has(slot_id):
+			var mount: Variant = mounts.get(slot_id)
+			if not mount is Dictionary or not mount.get("weapon") is String or not mount.get("group") is int:
+				return {}
+			if not typeof(mount.get("cooldown")) in [TYPE_FLOAT, TYPE_INT]:
+				return {}
+			var weapon_id: String = mount.weapon
+			if allow_fallback and not weapon_id.is_empty() and not Hulls.WEAPONS.has(weapon_id):
+				weapon_id = String(spec.stock[i]) if slot.get("builtin", false) else ""
+			record.weapons.append(weapon_id)
+			record.groups.append(mount.group)
+			ship.battle.cooldowns.append(mount.cooldown)
+		else:
+			var fallback_weapon: String = String(spec.stock[i]) if slot.get("builtin", false) else ""
+			var fallback_group: int = int(spec.groups[i]) if i < spec.groups.size() else 1
+			record.weapons.append(fallback_weapon)
+			record.groups.append(fallback_group)
+			ship.battle.cooldowns.append(0.0)
+	if allow_fallback and record.get("wings") is Array:
+		var clean_wings: Array = []
+		for w_id in record.wings:
+			clean_wings.append(w_id if String(w_id).is_empty() or not Hulls.wing_spec(String(w_id)).is_empty() else "")
+		record.wings = clean_wings
 	var fit := Fitting.from_dictionary(record,false,Hulls.MODELS[kind].reference_wings)
 	if Hulls.fitting_cost(kind, fit) < 0:
-		return {}
+		if not allow_fallback:
+			return {}
+		fit = Hulls.stock_fitting(kind)
 	ship.fit = fit
 	var defaults: Dictionary = Hulls.battle_state(kind)
 	for key in defaults:

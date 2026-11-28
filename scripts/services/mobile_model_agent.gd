@@ -21,6 +21,7 @@ var turn: Array = []
 var pending: Array = []
 var request_id := ""
 var call_id := ""
+var _direct_receipt: Dictionary = {}
 var round_limit := 0
 var rounds := 0
 var text_retries := 0
@@ -59,7 +60,7 @@ func start(session, cfg: Dictionary, rivals: String = "") -> void:
 	objective += "\n靠港离开旗舰用 disembark。按 passenger_liners 的报价用 board_liner（ship、dest、fare）购票；passenger_trip 显示在途状态，wait 可等到下船。fleet 是舰队，contacts 是同港人员。debug_ship 查 ship；若自有船缺船长，可用 hire_captain（ship）。assign_passenger_liner（ship，可选 route 港口 ID 数组）和 assign_contractor（ship，可选 home_port）分别经营客运和派工程舰。玩家允许作弊时可用 cheat（kind 和可选 amount），例如 credits 加信用点。"
 	if bridge.bound_actor_id != 0:
 		objective += "\n你是竞技场角色。跨港请用 navigate_to_station，再用 wait 推进所需天数及 step 确认抵达。"
-	tools = [tool_spec("observe","查看当前船长、账户、舰船、港口和任务。"),
+	tools = [tool_spec("observe","查看当前船长、账户、舰船、港口和任务。可选 scope 数组按需获取：summary/market/fleet/stations/catalog/politics/equity/mods/full。",{"scope":{"type":"array","items":{"type":"string"}}}),
 		tool_spec("trade_opportunities","查看当前已发现航线的贸易机会。"),
 		tool_spec("game_action","执行一个游戏指令。args_json 是 JSON 对象字符串，例如 {\"ware\":0,\"amount\":1}。",{"action":{"type":"string","enum":allowed_actions()},"args_json":{"type":"string"}},["action","args_json"])]
 	http.timeout = 120.0
@@ -103,6 +104,8 @@ func _process(_delta: float) -> void:
 		ask_model()
 
 func allowed_actions() -> Array:
+	if bridge != null and bridge.get("registry") != null:
+		return bridge.registry.openai_action_enum(bridge)
 	var allowed := ACTIONS.duplicate()
 	allowed.append_array(PORT_ACTIONS)
 	if bridge.bound_actor_id == 0:
@@ -116,7 +119,7 @@ func ask_model() -> void:
 	if not turn.is_empty():
 		history.append(turn)
 		turn = []
-		while history.size() > 1 and (history.size() > 4 or JSON.stringify(history).length() > 26000):
+		while history.size() > 1 and (history.size() > 8 or JSON.stringify(history).length() > 26000):
 			history.pop_front()
 	var messages := [{"role":"system","content":PROMPT},{"role":"user","content":objective}]
 	for prior in history:
@@ -235,10 +238,29 @@ func run_tool(item: Dictionary) -> void:
 		return
 	request_time = Time.get_ticks_msec()
 	status("第 %d 轮 · %s" % [rounds,action])
+	# Use zero-disk in-process direct execution unless live watched step animation is active.
+	if not (bridge.watch_mode and action == "step") and bridge.has_method("execute_direct"):
+		var mode := "summary"
+		if action == "observe" and not args.has("scope"):
+			mode = "scoped"
+			args = {"scope": ["summary", "market", "fleet"]}
+		var direct_res: Dictionary = bridge.execute_direct(action, args, {"state_mode": mode, "protocol": 3})
+		var formatted := direct_res.duplicate(true)
+		if formatted.has("summary") and not formatted.has("state"):
+			formatted["state"] = formatted.summary
+			formatted.erase("summary")
+		_direct_receipt = formatted
+		return
 	if not bridge.publish("request.json",request):
 		finish("游戏指令写入失败。")
 
 func read_receipt() -> void:
+	if not _direct_receipt.is_empty():
+		var direct := _direct_receipt
+		_direct_receipt = {}
+		request_id = ""
+		append_result(direct)
+		return
 	var path: String = bridge.directory.path_join("response.json")
 	if not FileAccess.file_exists(path):
 		if Time.get_ticks_msec()-request_time > 120000 and bridge.active_step.is_empty():

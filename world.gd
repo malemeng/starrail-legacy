@@ -7,6 +7,7 @@ const StockPrices = preload("res://scripts/economy/stock_prices.gd")
 const Capital = preload("res://scripts/economy/capital_registry.gd")
 const Dividends = preload("res://scripts/economy/station_dividends.gd")
 const Treasury = preload("res://scripts/economy/station_treasury.gd")
+const FreightNotice = preload("res://scripts/economy/freight_notice.gd")
 const Equity = preload("res://scripts/economy/corporate_equity.gd")
 const EquityOrders = preload("res://scripts/economy/equity_orders.gd")
 const ShareExchange = preload("res://scripts/economy/share_exchange.gd")
@@ -32,6 +33,7 @@ const Crises = preload("res://scripts/campaign/crises.gd")
 const Outlaws = preload("res://scripts/campaign/outlaws.gd")
 const Bounties = preload("res://scripts/campaign/bounties.gd")
 const StationGeometry = preload("res://scripts/models/station_geometry.gd")
+const StationCatalog = preload("res://scripts/models/station_catalog.gd")
 const Society = preload("res://scripts/campaign/society.gd")
 const VERSION := State.VERSION
 var campaign: Dictionary = {}
@@ -670,7 +672,13 @@ func new_game(options: Dictionary) -> bool:
 			factions[flag].capital = port_id
 			if flag % 2 == 0:
 				ports[port_id].capital_yard = true
+				ports[port_id].station_model = "drydock"
+				ports[port_id].level = 5
 				ports[port_id].hulls[fleet_pick(deployment.capital_stock,index,"reserve")] = 1
+			else:
+				ports[port_id].station_model = ["ring", "fortress", "spindle"][flag % 3]
+				ports[port_id].level = 4
+			StationCatalog.sync_station_stats(ports[port_id])
 			var leader := random_person(flag, port_id)
 			factions[flag].leader = leader
 			people[leader].noble = factions[flag].regime == 0 or rng.randf() < 0.3
@@ -1071,6 +1079,8 @@ func tick(days: int = 1, first_day_motion: Dictionary = {}) -> void:
 			break
 		day += 1
 		Finances.expire(self)
+		FreightNotice.daily(self)
+		Economy.daily_charter_financing(self)
 		DiplomaticTrade.daily(self)
 		EquityOrders.daily(self)
 		ShareExchange.daily(self)
@@ -1253,8 +1263,8 @@ func destruction(ship_id: int, killer: int = 0) -> void:
 func snapshot() -> Dictionary:
 	return State.capture(self)
 
-func load_state(data: Dictionary) -> bool:
-	var decoded := State.decode(data, WARES.size())
+func load_state(data: Dictionary, allow_fallback: bool = false) -> bool:
+	var decoded := State.decode(data, WARES.size(), allow_fallback)
 	if decoded.is_empty() or not Society.valid_state(decoded.campaign) or not Equity.valid(decoded) or not EquityOrders.valid(decoded) or not Capital.valid(decoded) or not TradeLaw.valid(decoded) or not ShareExchange.valid(decoded) or not StockPrices.valid(decoded):
 		return false
 	Society.restore_events(decoded.campaign)

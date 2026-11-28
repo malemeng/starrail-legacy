@@ -44,12 +44,12 @@
   "equity":{"corporate_regimes":[2,4],"par_value":40,"pe_multiple":15,"min_pb_percent":50,"founder_cash_limit":8000,"founding_partners":3,"partner_percent":10,"maximum_issue_percent":25,"offer_days":30,"working_capital":38000},
   "equity_orders":{"period_days":10,"listing_days":30,"lot_percent":9,"cash_reserve":600,"bid_budget_percent":25,"ask_markup":1.09,"bid_ratio":0.93,"minimum_opinion":-55,"consent_threshold":60,"long_term_ask_multiplier":1.18,"cautious_bid_multiplier":0.82},
   "station_capital": {"core_port":38000,"frontier_port":4800,"frontier_fund":90000,"black_cash":1800},
-  "freight_notices":{"lot_size":8,"search_jumps":5,"handling_fraction":0.025},
+  "freight_notices":{"lot_size":8,"max_lot_size":24,"cargo_fraction":0.55,"max_stacked":2,"search_jumps":5,"handling_fraction":0.045,"haulage_per_unit_jump":3.0},
   "fleet_rendezvous":{"escort_units_per_day":30,"supply_units_per_day":40},
   "construction": {
-    "foundation":{"credits":6000,"days":30,"bill":{"alloy":20,"hull_parts":4,"electronics":2,"energy":6}},
-    "expansion":{"credits":3500,"days":30,"bill":{"alloy":16,"hull_parts":3,"electronics":1,"energy":4}},
-    "max_modules":8,"max_sites":6,"minimum_separation":145,"housing_expansion":460,"standard_expansion":140,
+    "foundation":{"credits":4500,"days":20,"bill":{"alloy":16,"hull_parts":3,"electronics":1,"energy":5}},
+    "expansion":{"credits":2800,"days":12,"bill":{"alloy":12,"hull_parts":2,"electronics":1,"energy":4}},
+    "max_modules":10,"max_sites":6,"minimum_separation":145,"housing_expansion":460,"standard_expansion":140,
     "ship_work_range":185,"minimum_altitude":58,"minimum_gravity_radii":1.35,"maximum_gravity_radii":3.0
   },
   "shipbuilding": {
@@ -67,10 +67,13 @@
     "reference_port_tax":0.10,
     "initial_frigate_reserve_per_faction":3,
     "charter_buyout_share":0.75,
+    "charter_deposit_share":0.30,
+    "charter_monthly_fee_rate":0.03,
+    "charter_fee_period_days":30,
     "engineering_contract_share":0.018,
     "engineering_crew_share":0.35,
     "starting_working_capital":2400,
     "captain_quarterly_pay":600
   },
-  "colony": {"consumption":["food_med","water"],"person_days_per_unit":4800,"initial_black_market":{"food_med":28,"hull_parts":10,"water":12,"luxury":16},"wage_per_crew":3}
+  "colony": {"consumption":["food_med","water"],"person_days_per_unit":1000,"initial_black_market":{"food_med":28,"hull_parts":10,"water":12,"luxury":16},"wage_per_crew":3}
 }

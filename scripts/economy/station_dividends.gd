@@ -15,8 +15,22 @@ static func terms(world, account: Dictionary, available: int, eligible: bool) ->
 	var payout := 0
 	if eligible and world.day >= next_day:
 		payout = mini(maxi(0,available-reserve),maxi(0,retained)*percent/100)
+	var blocked_reason := ""
+	if payout <= 0:
+		if not eligible:
+			blocked_reason = "当前不可分红（无有效股东或站点尚未完工）。"
+		elif world.day < next_day:
+			blocked_reason = "未到分红日（第 %d 天可再次分红）。" % maxi(0,next_day)
+		elif percent <= 0:
+			blocked_reason = "分红比例为 0%，请先调高分红比例。"
+		elif retained <= 0:
+			blocked_reason = "未分配经营净收益不足（当前 ¢%d）。" % retained
+		elif available <= reserve:
+			blocked_reason = "可用资金扣除留存后不足（可用 ¢%d / 留存 ¢%d）。" % [available,reserve]
+		else:
+			blocked_reason = "按当前分红比例计算的可派发金额不足 ¢1。"
 	return {"balance":int(account.get("treasury",0)),"available":available,"retained_profit":retained,"reserve":reserve,"percent":percent,
-		"period_days":int(config.period_days),"next_eligible_day":maxi(0,next_day),"payable":payout}
+		"period_days":int(config.period_days),"next_eligible_day":maxi(0,next_day),"payable":payout,"blocked_reason":blocked_reason}
 
 static func statement(world, station: Dictionary) -> Dictionary:
 	var table: Dictionary = world.StationEquity.cap_table(world,station)

@@ -1,9 +1,10 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const JUMP_RANGE := 72.0
 const BEACON_RANGE := 30.0
-const Fields = preload("res://data/campaign/starfields.json")
-const Scale = preload("res://data/campaign/stellar_scale.json")
+static var Fields: ContentRegistry.CatalogView = ContentRegistry.view("campaign.starfields")
+static var Scale: ContentRegistry.CatalogView = ContentRegistry.view("campaign.stellar_scale")
 const Orbits = preload("res://scripts/campaign/orbital_dynamics.gd")
 const Industry = preload("res://scripts/economy/industry.gd")
 const STARS := [

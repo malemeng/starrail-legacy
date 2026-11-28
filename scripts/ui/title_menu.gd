@@ -73,6 +73,7 @@ func open(host) -> void:
 	menu_button(choices,"新航程",game.show_creator,latest.is_empty())
 	menu_button(choices,"战斗沙盘",game.show_skirmish)
 	if not latest.is_empty(): menu_button(choices,"读取存档",switch_page.bind(true))
+	menu_button(choices,"扩展包管理",open_mod_manager)
 	menu_button(choices,"退出游戏",func(): get_tree().quit())
 	menu_button(saves,"返回主菜单",switch_page.bind(false))
 	column.add_child(message)
@@ -165,10 +166,42 @@ func switch_page(show_slots: bool) -> void:
 	visible_choices.get_child(0).grab_focus()
 	arrange()
 
+func open_mod_manager() -> void:
+	var manager := preload("res://scripts/ui/mod_manager.gd").new()
+	manager.confirmed.connect(manager.queue_free)
+	manager.close_requested.connect(manager.queue_free)
+	add_child(manager)
+	manager.open_manager()
+
 func resume(path: String) -> void:
-	if not game.load_game(path):
+	var diff := preload("res://scripts/services/save_manager.gd").inspect_mods(path)
+	if not diff.get("compatible", true):
+		_confirm_mod_mismatch(path, diff)
+		return
+	if not game.load_game(path, false):
 		message.text = game.notice_text
 		message.show()
+
+func _confirm_mod_mismatch(path: String, diff: Dictionary) -> void:
+	var lines: Array[String] = ["此存档记录的扩展包与当前启用状态不一致："]
+	for m in diff.get("missing", []):
+		lines.append("• 缺失扩展包：%s (v%s)" % [m.id, m.version])
+	for c in diff.get("version_changed", []):
+		lines.append("• 版本变更：%s (存档 v%s → 当前 v%s)" % [c.id, c.saved, c.current])
+	lines.append("\n建议先在「扩展包管理」中恢复对应扩展包；也可以选择「安全回退继续加载」（缺失武器将卸空、缺失船体或空间站构型将回退到基础型号）。")
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "扩展包变动提示"
+	dialog.dialog_text = "\n".join(lines)
+	dialog.ok_button_text = "安全回退继续加载"
+	dialog.cancel_button_text = "取消"
+	dialog.confirmed.connect(func():
+		dialog.queue_free()
+		if not game.load_game(path, true):
+			message.text = game.notice_text
+			message.show())
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered()
 
 func _process(_delta: float) -> void:
 	if battle:

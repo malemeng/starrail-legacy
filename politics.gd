@@ -463,6 +463,7 @@ static func die(world, person_id: int, save_first: bool = true) -> void:
 	Society.offer(world, "on_succession")
 	if successor.loc == 0 and successor.ship == 0:
 		successor.loc = fallback
+	_ensure_successor_ship(world, successor)
 	var vessel: Dictionary = world.ride()
 	if not vessel.is_empty():
 		Economy.clear_assignments(world,vessel)
@@ -481,6 +482,7 @@ static func choose(world, person_id: int) -> bool:
 	world.attention = false
 	if actor.loc == 0 and actor.ship == 0:
 		actor.loc = world.systems[0].ports[0]
+	_ensure_successor_ship(world, actor)
 	var current: Dictionary = world.ride()
 	if not current.is_empty():
 		Economy.clear_assignments(world,current)
@@ -488,6 +490,55 @@ static func choose(world, person_id: int) -> bool:
 	Society.offer(world, "on_succession")
 	world.event("%s 的人生现在由你继续。" % actor.name)
 	return true
+
+static func _has_playable_ship(world, person_id: int) -> bool:
+	for s: Dictionary in world.ships.values():
+		if int(s.get("hp", 0)) <= 0:
+			continue
+		if int(s.get("owner", 0)) == person_id or int(s.get("captain", 0)) == person_id or int(s.get("charter", {}).get("operator", 0)) == person_id:
+			return true
+	return false
+
+static func _nearest_shipyard_port(world, actor: Dictionary) -> int:
+	var origin_port: Dictionary = world.ports.get(int(actor.get("loc", 0)), {})
+	var origin_sys := int(origin_port.get("system", 0))
+	var best_id := 0
+	var best_dist := INF
+	for port: Dictionary in world.ports.values():
+		if int(port.get("build", 0)) != 0 or port.get("landing_only", false):
+			continue
+		if 2 not in port.get("modules", []):
+			continue
+		if world.hostile(int(actor.get("flag", world.NEUTRAL)), int(port.get("flag", world.NEUTRAL))):
+			continue
+		var dist := 0.0 if int(port.system) == origin_sys else float(world.distance(origin_sys, int(port.system)))
+		if dist < best_dist:
+			best_dist = dist
+			best_id = int(port.id)
+	if best_id == 0 and not world.systems.is_empty() and not world.systems[0].ports.is_empty():
+		best_id = int(world.systems[0].ports[0])
+	return best_id
+
+static func _ensure_successor_ship(world, actor: Dictionary) -> void:
+	if actor.is_empty() or _has_playable_ship(world, int(actor.id)):
+		return
+	var yard_id := _nearest_shipyard_port(world, actor)
+	if yard_id == 0 or not world.ports.has(yard_id):
+		return
+	var yard: Dictionary = world.ports[yard_id]
+	var starter_kind := Economy.Hulls.kind_for_reference("kite")
+	if starter_kind < 0:
+		starter_kind = 0
+	var ship_id: int = world.ship(starter_kind, 0, int(actor.id), int(actor.get("flag", world.NEUTRAL)), int(yard.system), yard.pos, yard_id)
+	world.ships[ship_id].charter = {"operator": int(actor.id), "port": yard_id}
+	actor.loc = yard_id
+	actor.ship = ship_id
+	var bonus := 0
+	if int(actor.get("wallet", 0)) < 500:
+		bonus = 500 - int(actor.get("wallet", 0))
+		actor.wallet = 500
+	var bonus_text := "，并补足 ¢%d 启动周转金" % bonus if bonus > 0 else ""
+	world.event("航务局已为 %s 在 %s 重签基础配舰 #%d%s。" % [actor.name, yard.name, ship_id, bonus_text])
 
 ## Switch player control to any living non-raider character at any time.
 static func switch_character(world, person_id: int) -> bool:
@@ -874,23 +925,40 @@ static func join_faction(world, person_id: int, flag: int) -> bool:
 	world.event("%s 加入了 %s（信任 +15，敌对势力信任 -20，可领阵营俸禄并受雇站长）。" % [actor.name, world.flag_name(flag)])
 	return true
 
-static func employ_as_manager(world, person_id: int, port_id: int) -> bool:
+static func manager_rejection(world, person_id: int, port_id: int) -> String:
 	var actor: Dictionary = world.people.get(person_id, {})
 	var station: Dictionary = world.ports.get(port_id, {})
 	if actor.is_empty() or not actor.alive or station.is_empty() or station.build != 0:
-		return false
+		return "当前站点不可受雇出任站长。"
 	var flag := int(station.flag)
-	if flag < 0 or not world.factions.get(flag, {}).get("alive", false) or int(actor.flag) != flag:
-		return false
+	if flag < 0 or not world.factions.get(flag, {}).get("alive", false):
+		return "该站无所属存续阵营，无法受雇。"
+	if int(actor.flag) != flag:
+		return "需先加入 %s 阵营才可受雇出任站长。" % world.flag_name(flag)
 	var leader := int(world.factions[flag].leader)
 	if leader == person_id:
+		return "阵营领袖不可再受雇为单站站长。"
+	if int(station.manager) == person_id:
+		return ""
+	if world.faction_trust(flag, person_id) <= -20:
+		return "你在 %s 的信任度过低（须高于 -20）。" % world.flag_name(flag)
+	if int(station.manager) == leader:
+		return "该站由阵营领袖直辖，不可顶替。"
+	if int(actor.ship) != 0:
+		var ship: Dictionary = world.ships.get(int(actor.ship), {})
+		if ship.is_empty() or int(ship.get("dock", 0)) != port_id or ship.get("locked", false):
+			return "需先在当前站点停靠并脱离交火才可下船任职。"
+	return ""
+
+static func employ_as_manager(world, person_id: int, port_id: int) -> bool:
+	if not manager_rejection(world, person_id, port_id).is_empty():
 		return false
+	var actor: Dictionary = world.people.get(person_id, {})
+	var station: Dictionary = world.ports.get(port_id, {})
+	var flag := int(station.flag)
+	var leader := int(world.factions[flag].leader)
 	if int(station.manager) == person_id:
 		return true
-	if world.faction_trust(flag,person_id) <= -20:
-		return false
-	if int(station.manager) == leader:
-		return false
 	if int(actor.ship) != 0 and not world.disembark(person_id):
 		return false
 	for other_id in world.ports:
@@ -1168,20 +1236,25 @@ static func _npc_pioneer_station(world, actor: Dictionary) -> bool:
 				if Economy.Celestial.orbit_at(reg, pos) != p_idx:
 					continue
 				var heading: float = pos.angle_to_point(planet.pos)
-				var probe := {"pos": pos, "berth_heading": heading, "module": mod_kind, "build": int(terms.days), "modules": [], "system": s_id, "id": world.next_id}
-				var planned: Array = Economy.StationDesign.cells(probe)
-				if not Economy.design_issue(world, probe, planned).is_empty():
+				var model_id: String = Economy.StationCatalog.default_model_for_module(mod_kind)
+				var probe := {"pos": pos, "berth_heading": heading, "module": mod_kind, "station_model": model_id, "level": 1, "build": int(terms.days), "modules": [], "system": s_id, "id": world.next_id}
+				if not Economy.site_overlap_issue(world, probe).is_empty():
 					continue
-				var pid: int = world.port(s_id, "%s · %s站 %s" % [actor.house, world.MODULES[mod_kind], world.next_id], pos, int(actor.flag), int(actor.id), mod_kind, false)
+				var pid: int = world.port(s_id, "%s · %s站 %s" % [actor.house, Economy.StationCatalog.model_spec(model_id).short, world.next_id], pos, int(actor.flag), int(actor.id), mod_kind, false)
 				var site: Dictionary = world.ports[pid]
+				site.station_model = model_id
+				site.level = 1
+				site.upgrade_days = 0
+				site.upgrade_target = 0
 				site.orbit = p_idx
 				site.berth_heading = heading
-				site.design_cells = planned
 				site.scan = true
 				site.build = int(terms.days)
+				Economy.StationCatalog.sync_station_stats(site)
 				var inv := Economy.Industry.station_data(site)
-				for ware in Economy.Industry.FOUNDATION:
-					inv.deliver_construction(ware, int(Economy.Industry.FOUNDATION[ware]), Economy.Industry.FOUNDATION)
+				var bill: Dictionary = Economy.StationCatalog.build_terms(1).bill
+				for ware in bill:
+					inv.deliver_construction(ware, int(bill[ware]), bill)
 				world.credit(int(actor.id), -total_cost, site, "自主拓荒建站")
 				world.event("【自主拓荒】%s 出资在 %s 动工兴建 %s。" % [actor.name, reg.name, site.name])
 				return true

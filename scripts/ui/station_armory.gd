@@ -20,7 +20,7 @@ static func open(session, station: Dictionary) -> void:
 	var dialog := new()
 	dialog.game = session
 	dialog.site = station
-	dialog.title = station.name + " · 模块武备"
+	dialog.title = station.name + " · 站防武备"
 	dialog.ok_button_text = "关闭"
 	dialog.get_ok_button().custom_minimum_size = Vector2(100,44)
 	var scroll := ScrollContainer.new()
@@ -31,7 +31,7 @@ static func open(session, station: Dictionary) -> void:
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation",8)
 	scroll.add_child(body)
-	for row in [["模块",dialog.module],["武器槽",dialog.slot],["舰载武器",dialog.weapon]]:
+	for row in [["防御节点",dialog.module],["武器槽",dialog.slot],["舰载武器",dialog.weapon]]:
 		var line := HBoxContainer.new()
 		body.add_child(line)
 		session.title(line,row[0],16,session.INK).custom_minimum_size.x = 88
@@ -48,7 +48,7 @@ static func open(session, station: Dictionary) -> void:
 	body.add_child(dialog.install)
 	dialog.status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(dialog.status)
-	for i in station.modules.size()+1:
+	for i in Armament.node_count(station):
 		dialog.module.add_item(Armament.label(session.world,station,i))
 	dialog.module.item_selected.connect(func(_i): dialog.update_module())
 	dialog.slot.item_selected.connect(func(_i): dialog.update_slot())

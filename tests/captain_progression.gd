@@ -193,6 +193,48 @@ func first_voyage() -> bool:
 	note_trip("首航及余矿",0,initial)
 	return true
 
+func ensure_fuel(need: float) -> bool:
+	var ship: Dictionary = world.ride()
+	if ship.fuel >= need:
+		return true
+	if ship.dock != 0:
+		if not await market() or not await click("补充燃料",game.body):
+			return false
+		if ship.fuel >= need:
+			return true
+	var best_port := 0
+	var best_dist := INF
+	for port: Dictionary in world.ports.values():
+		if port.id == ship.dock or port.build > 0 or port.get("landing_only",false) or not Economy.allowed(world,ship,port):
+			continue
+		if Economy.Industry.available(port,Economy.Industry.Ware.FUEL) <= 0:
+			continue
+		if game.navigation_fuel(ship,port.system) > ship.fuel:
+			continue
+		var dist: float = world.distance(ship.system,port.system)
+		if dist < best_dist:
+			best_dist = dist
+			best_port = port.id
+	if best_port == 0:
+		return ship.fuel >= need
+	if not dock_at(best_port):
+		return false
+	return await market() and await click("补充燃料",game.body)
+
+func min_buyer_fuel(ship: Dictionary, from_system: int) -> float:
+	var best := INF
+	var origin: Vector2 = world.systems[from_system].pos
+	var model: Dictionary = Hulls.MODELS[ship.kind]
+	for port: Dictionary in world.ports.values():
+		if port.build > 0 or not Economy.allowed(world,ship,port):
+			continue
+		if Economy.trade_quote(world,port,0,-1).x <= 0:
+			continue
+		var fuel := 0.0 if port.system == from_system else Economy.Hyperspace.fuel_for_distance(model,origin.distance_to(world.systems[port.system].pos))
+		if fuel < best:
+			best = fuel
+	return 0.0 if best == INF else best
+
 func paid_freight() -> bool:
 	var start: int = world.day
 	var cash: int = world.active().wallet
@@ -208,6 +250,11 @@ func paid_freight() -> bool:
 		return false
 	if world.ride().cargo[contract.ware] < contract.quantity:
 		if not await click("VoyageBuy") or not await click("确认买入",game.trade_table) or not await click("关闭",game.trade_table):
+			return false
+	var target_port: Dictionary = world.ports.get(contract.target,{})
+	if not target_port.is_empty():
+		var need_fuel: float = game.navigation_fuel(world.ride(),target_port.system) + 1.0
+		if not await ensure_fuel(need_fuel):
 			return false
 	if not await click("VoyageDestination") or not sail(func(): return world.ride().dock == contract.target):
 		return false
@@ -236,40 +283,56 @@ func gather_and_sell() -> bool:
 			if candidate.seen and candidate.ore > 0 and not candidate.get("pirate",false) and world.distance(ship.system,index) < nearest:
 				system_id = index
 				nearest = world.distance(ship.system,index)
+	if world.systems[system_id].ore == 0:
+		for index in world.systems.size():
+			var candidate: Dictionary = world.systems[index]
+			if candidate.ore > 0 and not candidate.get("pirate",false):
+				system_id = index
+				break
 	var region: Dictionary = world.systems[system_id]
-	if game.navigation_fuel(ship,system_id) > ship.fuel and ship.dock != 0:
-		if not await market() or not await click("补充燃料",game.body):
-			return false
+	var mine_step := maxi(1,int(Hulls.MODELS[ship.kind].mine))
+	var per_pull_fuel := maxf(2.0,float(mine_step) * 0.25)
+	var pulls := maxi(1,ceili(float(mini(world.cargo_free(ship),int(region.ore))) / float(mine_step)))
+	var mining_fuel := float(pulls) * per_pull_fuel
+	var return_reserve := min_buyer_fuel(ship,system_id) + 1.0
+	if not await ensure_fuel(minf(95.0,game.navigation_fuel(ship,system_id) + mining_fuel + return_reserve)):
+		return false
 	if not game.navigate_to_field(system_id):
 		return false
 	if not sail(func(): return ship.system == system_id and ship.dock == 0 and not ship.layer and Vector2(ship.pos).distance_to(region.field) < 85.0):
 		return false
-	while world.cargo_free(ship) > 0:
+	while world.cargo_free(ship) > 0 and region.ore > 0:
+		var next_moved := mini(mine_step,mini(world.cargo_free(ship),int(region.ore)))
+		var next_cost := maxf(2.0,float(next_moved) * 0.25)
+		if float(ship.fuel) - next_cost < return_reserve and int(ship.cargo[0]) > 0:
+			break
 		var old_qty: int = ship.cargo[0]
 		game.flight.mine_field()
 		if ship.cargo[0] == old_qty:
 			break
 	var best := 0
 	var best_rate := 0.0
-	for id in region.ports:
-		var port: Dictionary = world.ports[id]
+	for port: Dictionary in world.ports.values():
+		if port.build > 0 or not Economy.allowed(world,ship,port):
+			continue
+		if game.navigation_fuel(ship,port.system) > ship.fuel:
+			continue
 		var quote := Economy.trade_quote(world,port,0,-int(ship.cargo[0]))
+		if quote.x <= 0:
+			continue
 		var local_trip := Economy.trip_plan(world,ship,ship.system,ship.pos,false,port)
 		if local_trip.is_empty():
 			continue
 		var rate := float(quote.y) / (8.0 + int(local_trip.days))
-		if Economy.allowed(world,ship,port) and rate > best_rate:
-			best = id
+		if rate > best_rate:
+			best = port.id
 			best_rate = rate
-	if not check(best > 0,"found local buyer for mined ore") or not dock_at(best) or not await sell_cargo(0):
+	if not check(best > 0,"found a buyer for mined ore") or not dock_at(best) or not await sell_cargo(0):
 		return false
 	note_trip("采矿销售",start,cash)
 	return true
 
-func yard_offer() -> Dictionary:
-	if not await click("船坞",game.dock_view.stage) or not await click("二手船",game.dock_view.stage):
-		return {}
-	var station: Dictionary = world.ports[world.ride().dock]
+func port_best_offer(station: Dictionary) -> Dictionary:
 	var best := {}
 	for kind in station.hulls.size():
 		if station.hulls[kind] <= 0 or not Hulls.model_limit(station,kind) or Hulls.MODELS[kind].cargo < 8:
@@ -282,6 +345,31 @@ func yard_offer() -> Dictionary:
 		if Hulls.MODELS[kind].cargo >= 8 and (best.is_empty() or item.price < best.price):
 			best = item
 	return best
+
+func yard_offer() -> Dictionary:
+	if not await click("船坞",game.dock_view.stage) or not await click("二手船",game.dock_view.stage):
+		return {}
+	return port_best_offer(world.ports[world.ride().dock])
+
+func find_affordable_yard(wallet: int) -> int:
+	var ship: Dictionary = world.ride()
+	var best_port := 0
+	var best_dist := INF
+	for port: Dictionary in world.ports.values():
+		if port.id == ship.dock or port.build > 0 or not Economy.allowed(world,ship,port):
+			continue
+		var offer := port_best_offer(port)
+		if offer.is_empty():
+			continue
+		var fuel_need: float = game.navigation_fuel(ship,port.system)
+		var refuel_cost := maxi(0,ceili(fuel_need - float(ship.fuel)))
+		if wallet < int(offer.price) + 85 + 240 + refuel_cost:
+			continue
+		var dist: float = world.distance(ship.system,port.system)
+		if dist < best_dist:
+			best_dist = dist
+			best_port = port.id
+	return best_port
 
 func buy_and_hire(item: Dictionary) -> int:
 	var cash: int = world.active().wallet
@@ -380,14 +468,29 @@ func growth() -> bool:
 	if failed:
 		return false
 	report.freight = finished_freight
-	for leg in 24:
+	var deposit := int(Economy.charter_quote(world,world.ride().id).deposit)
+	for leg in 40:
 		var item := await yard_offer()
 		if failed:
 			return false
+		if item.is_empty() or world.active().wallet < item.price+85+240:
+			var yard_port := find_affordable_yard(world.active().wallet)
+			if yard_port > 0:
+				var need_fuel: float = game.navigation_fuel(world.ride(),world.ports[yard_port].system) + 1.0
+				if await ensure_fuel(need_fuel) and dock_at(yard_port):
+					item = await yard_offer()
+					if failed:
+						return false
 		if not item.is_empty() and world.active().wallet >= item.price+85+240:
 			report.affordable_day = world.day
 			var hired := await buy_and_hire(item)
 			return hired > 0 and await await_first_trade(hired)
+		if not report.has("deposit_day") and world.active().wallet >= deposit:
+			report.deposit_day = int(world.day)
+		if world.ride().dock != 0 and await paid_freight():
+			continue
+		if failed:
+			return false
 		if not await gather_and_sell():
 			return false
 	return check(false,"no affordable fleet ship after income trips")

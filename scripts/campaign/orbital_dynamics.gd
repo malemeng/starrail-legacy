@@ -1,6 +1,7 @@
 extends RefCounted
 
-const Rules = preload("res://data/campaign/orbits.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
+static var Rules: ContentRegistry.CatalogView = ContentRegistry.view("campaign.orbits")
 const Geometry = preload("res://scripts/models/station_geometry.gd")
 
 static func star_mu(star: Dictionary) -> float:

@@ -17,10 +17,20 @@ static func write(world, path: String, succession_checkpoint: bool) -> bool:
 	file.close()
 	return error == OK and DirAccess.rename_absolute(temporary, path) == OK
 
-static func read(world, path: String) -> bool:
+static func inspect_mods(path: String) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {"compatible": true, "missing": [], "version_changed": [], "added": []}
+	var data: Variant = file.get_var(false)
+	file.close()
+	if not data is Dictionary:
+		return {"compatible": true, "missing": [], "version_changed": [], "added": []}
+	return preload("res://scripts/models/world_state.gd").inspect_mods(data)
+
+static func read(world, path: String, allow_fallback: bool = false) -> bool:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
 	var data: Variant = file.get_var(false)
 	file.close()
-	return data is Dictionary and world.load_state(data)
+	return data is Dictionary and world.load_state(data, allow_fallback)

@@ -3,10 +3,10 @@ extends BaseButton
 signal selected(slot: int)
 signal inspected(slot: int)
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Hulls = preload("res://hull_catalog.gd")
 const Pixels = preload("res://art/pixel_art.gd")
 const WeaponArt = preload("res://art/weapon_mounts.gd")
-const FamilyCatalog = preload("res://data/fleet/mount_families.json")
 const SIZES := ["","小 S","中 M","大 L"]
 
 var kind := 0
@@ -33,10 +33,10 @@ static func mount_label(mount: Dictionary) -> String:
 	return "%s · %s · %s" % [family_name(mount.family), SIZES[int(mount.size)], mount.type]
 
 static func family_name(family: String) -> String:
-	return FamilyCatalog.data[family].label
+	return ContentRegistry.get_data("fleet.mount_families", {})[family].label
 
 static func family_color(family: String) -> Color:
-	return Color(FamilyCatalog.data[family].color)
+	return Color(ContentRegistry.get_data("fleet.mount_families", {})[family].color)
 
 func magnification() -> float:
 	var pixel_scale: float = Hulls.MODELS[kind].sprite_scale

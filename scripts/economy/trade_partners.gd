@@ -1,7 +1,8 @@
 extends RefCounted
 
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const Industry = preload("res://scripts/economy/industry.gd")
-const Rules = preload("res://data/campaign/sector.json")
+static var Rules: ContentRegistry.CatalogView = ContentRegistry.view("campaign.sector")
 
 static func location(world) -> int:
 	var ship: Dictionary = world.ride()

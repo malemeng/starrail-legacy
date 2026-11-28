@@ -111,11 +111,13 @@ func verify() -> void:
 	expect(Economy.station_overview(world,factory).inbound.is_empty(),"station overview")
 	var site_id: int = world.port(0,"独立工地",Vector2(200,110),world.NEUTRAL,world.player,Industry.Module.REFINERY,false)
 	var site: Dictionary = world.ports[site_id]
+	var alloy_need: int = int(preload("res://scripts/models/station_catalog.gd").build_terms(int(site.get("level", 1))).bill.get(Industry.Ware.ALLOY, 20))
+	var initial_build: int = int(site.build)
 	world.berth(flagship,site_id)
-	flagship.cargo[Industry.Ware.ALLOY] = 20
-	expect(Economy.donate(world,site_id) == 20 and site.stock[Industry.Ware.ALLOY] == 0,"construction stock separate from open market")
+	flagship.cargo[Industry.Ware.ALLOY] = alloy_need
+	expect(Economy.donate(world,site_id) == alloy_need and site.stock[Industry.Ware.ALLOY] == 0,"construction stock separate from open market")
 	Economy.produce(world,site)
-	expect(site.build == 30 and site.build_storage[Industry.Ware.ALLOY] == 20,"unfunded construction leaves materials and progress intact")
+	expect(site.build == initial_build and site.build_storage[Industry.Ware.ALLOY] == alloy_need,"unfunded construction leaves materials and progress intact")
 	var dispatcher: int = world.random_person(world.NEUTRAL,factory)
 	var freighter_id: int = world.ship(1,world.player,dispatcher,world.NEUTRAL,0,yard.pos,factory)
 	var freighter: Dictionary = world.ships[freighter_id]

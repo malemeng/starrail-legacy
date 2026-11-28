@@ -42,7 +42,6 @@ func treaty_equity() -> void:
 	var port_id: int = w.factions[1].capital
 	var site: Dictionary = w.ports[port_id]
 	site.modules.assign([w.Industry.Module.MINE,w.Industry.Module.SOLAR,w.Industry.Module.REFINERY])
-	site.design_cells = [Vector2i.UP,Vector2i.LEFT,Vector2i.RIGHT]
 	w.Industry.update_market(site)
 	var before: Dictionary = w.StationEquity.cap_table(w,site)
 	w.set_treaty(0,1,-1)
@@ -115,7 +114,7 @@ func run() -> void:
 	var guns: Array = site.assault.nodes.duplicate()
 	var gun: Dictionary = w.ships[guns.front()]
 	check(guard.dock == 0 and w.enemy(guard,lead) and not w.enemy(guard,stranger),"company guard sorties against the attacker, other neutrals stay neutral")
-	check(guns.size()==site.modules.size()+1 and guns.all(func(id): return w.ships[id].battle.shield and w.ships[id].fit.weapons.size()>0),"every completed module and the core deploy a separate shield and ship weapon slots")
+	check(guns.size()==w.StationArmament.node_count(site) and guns.all(func(id): return w.ships[id].battle.shield and w.ships[id].fit.weapons.size()>0),"core and outer defense nodes deploy separate shields and ship weapon slots")
 	var adjacent: Dictionary = w.ships[guns[1]]
 	check(not is_same(gun.battle,adjacent.battle) and not is_same(gun.fit,adjacent.fit) and not gun.pos.is_equal_approx(adjacent.pos),"module damage, equipment and positions are independent")
 	game.hud.attack(port_id)

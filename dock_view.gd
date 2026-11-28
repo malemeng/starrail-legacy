@@ -162,7 +162,8 @@ func paint(station: Dictionary) -> void:
 			UIKit.stat_chip(ship_strip, "燃料", "%d" % floori(lead_ship.fuel), "danger" if lead_ship.fuel < 10 else ("warn" if lead_ship.fuel < 25 else "info"))
 			UIKit.stat_chip(ship_strip, "货舱余量", "%d" % world.cargo_free(lead_ship), "info")
 		if mode == "welcome" and not station.has("planet_index"):
-			game.button(flow,"空间站布局",func(): StationDesigner.open(game,"layout",station))
+			var catalog = Economy.StationCatalog
+			game.button(flow,"空间站管理（%s · %d/%d槽）" % [catalog.tier_title(station), station.modules.size(), catalog.slot_cap(station)],func(): StationDesigner.open(game,"manage",station))
 	var places: HBoxContainer = stage.get_node("Margins/Content/Places")
 	game.clear(places)
 	section("welcome", "返回泊位" if game.mobile_play and mode != "welcome" else "泊位", places)
@@ -573,6 +574,19 @@ func show_new_hull(flow: Control, station: Dictionary) -> void:
 	var production := {"universal":"通用工业链", "direct":"短链制造", "recycling":"回收制造"}
 	game.title(quote_box, "%s · 补料 ¢%d　%s" % [production[invoice.method], invoice.material_cost, "、".join(breakdown)], 13, game.INK, true)
 	game.title(quote_box, "船厂人工 %d 工时 × ¢%.2f = ¢%d　设施费 ¢%d　港税 ¢%d" % [invoice.labor_hours, invoice.hourly_wage, invoice.labor_cost, invoice.yard_fee, invoice.tax], 12, game.DIM, true)
+	var premium_pct := int(invoice.get("material_premium_pct", 0))
+	var shortages: Array = invoice.get("shortage_wares", [])
+	if not shortages.is_empty():
+		var top: Dictionary = shortages[0]
+		var short_parts := PackedStringArray()
+		for i in range(mini(2, shortages.size())):
+			var sw: Dictionary = shortages[i]
+			short_parts.append("%s缺口%d(+%d%%)" % [world.WARES[int(sw.ware)], int(sw.deficit), int(sw.premium_pct)])
+		game.title(quote_box, "缺料溢价 +%d%%（%s）· 向本站供料可压低造价" % [maxi(premium_pct, int(top.premium_pct)), "、".join(short_parts)], 12, game.GOLD, true)
+	elif premium_pct > 0:
+		game.title(quote_box, "本地材料较基准溢价 +%d%% · 向本站供料可压低造价" % premium_pct, 12, game.GOLD, true)
+	elif premium_pct < 0:
+		game.title(quote_box, "本地材料充裕，较基准折价 %d%%" % premium_pct, 12, Color("8ee0a8"), true)
 
 	var work: Dictionary = station.get("yard_work", {})
 	if not work.is_empty():
@@ -580,10 +594,27 @@ func show_new_hull(flow: Control, station: Dictionary) -> void:
 	for vessel in world.ships.values():
 		if vessel.get("charter", {}).get("operator", 0) == world.player and vessel.charter.port == station.id:
 			var quote := Economy.charter_quote(world, vessel.id)
-			var detail: String = "买断后可委派船长，船体可由后人继承。" if quote.ok else quote.reason
-			game.title(spec, "航务局工船 #%d · %s　新造 ¢%d，折旧减 ¢%d。%s" % [vessel.id, world.HULLS[vessel.kind], quote.replacement_price, quote.depreciation, detail], 13, game.DIM, true)
-			game.button(spec, "买断在用工船　¢%d" % quote.price, func():
-				game.hud.result(Economy.buyout_charter(world, vessel.id, quote.price), "工船已登记到你名下。", "买断条件或报价已变化，请核对新报价。"), quote.ok)
+			if quote.financed:
+				var arrears_note := "（含欠费滚入 ¢%d）" % int(quote.arrears) if int(quote.arrears) > 0 else ""
+				var fin_detail: String = "结清后即可委派船长并由后人继承。" if quote.ok else quote.reason
+				game.title(spec, "航务局工船 #%d · %s　已锁价 ¢%d · 已付 ¢%d · 尾款 ¢%d · 下次 3%% 融资费：第 %d 天 ¢%d%s。%s" % [
+					vessel.id, world.HULLS[vessel.kind], quote.locked_price, quote.paid, quote.remaining, quote.next_fee_day, quote.monthly_fee, arrears_note, fin_detail], 13, game.DIM, true)
+				var pay_row: HBoxContainer = game.hbox(spec)
+				var step := mini(500, int(quote.remaining))
+				var can_step: bool = step > 0 and step < int(quote.remaining) and world.active().wallet >= step and vessel.dock == station.id and world.active().loc == station.id and Economy.allowed(world, vessel, station)
+				if step > 0 and step < int(quote.remaining):
+					game.button(pay_row, "补缴尾款　¢%d" % step, func():
+						game.hud.result(Economy.pay_charter_installment(world, vessel.id, step) > 0, "已补缴配舰尾款 ¢%d。" % step, "余额不足或条件已变化。"), can_step)
+				game.button(pay_row, "全部结清　¢%d" % quote.price, func():
+					game.hud.result(Economy.buyout_charter(world, vessel.id, quote.price), "工船已登记到你名下。", "结清条件或报价已变化，请核对新报价。"), quote.ok)
+			else:
+				var detail: String = "买断或付 30% 定金锁价分期（每 30 日 3% 融资费），结清后可委派船长并由后人继承。" if quote.ok or quote.can_deposit else quote.reason
+				game.title(spec, "航务局工船 #%d · %s　新造 ¢%d，折旧减 ¢%d。%s" % [vessel.id, world.HULLS[vessel.kind], quote.replacement_price, quote.depreciation, detail], 13, game.DIM, true)
+				var buy_row: HBoxContainer = game.hbox(spec)
+				game.button(buy_row, "付 30% 定金锁价　¢%d" % quote.deposit, func():
+					game.hud.result(Economy.pay_charter_deposit(world, vessel.id, quote.deposit), "已付定金锁定配舰买断价，剩余尾款可随时分笔还清。", "定金条件或报价已变化，请核对新报价。"), quote.can_deposit)
+				game.button(buy_row, "一次性买断　¢%d" % quote.price, func():
+					game.hud.result(Economy.buyout_charter(world, vessel.id, quote.price), "工船已登记到你名下。", "买断条件或报价已变化，请核对新报价。"), quote.ok)
 	if game.world.oversees(station.owner) and 2 in station.modules and Hulls.model_limit(station, model_id):
 		game.button(spec, "委托船厂建造", func(): game.hud.result(Economy.order_hull(game.world, station.id, model_id), "建造订单已登记。"))
 	if station.hulls[model_id] > 0 and Hulls.model_limit(station, model_id):
@@ -638,13 +669,14 @@ func sidebar(body: Node, station: Dictionary) -> void:
 		game.button(body,"建立行星港　¢%d" % foundation.credits,func(): game.hud.result(world.PlanetPorts.found(world,primary.selected),"已设立行星港工地。"),planet.surveyed and actor.wallet >= foundation.credits)
 		game.button(body,"起飞",game.flight.dock)
 		return
-	if station.build > 0 or station.expansion > 0:
+	if station.build > 0 or station.expansion > 0 or int(station.get("upgrade_days", 0)) > 0:
 		var requirements := Economy.build_requirements(station)
 		var need: Array = []
 		for ware in requirements:
 			need.append("%s %d/%d" % [world.WARES[ware],station.build_storage[ware],requirements[ware]])
-		game.hud.hint(body, "施工仓　" + " · ".join(need))
-		game.button(body, "卸下建站材料", func(): game.hud.result(Economy.donate(world, station.id) > 0, "建材已卸到工地。"))
+		var phase := "主体施工" if station.build > 0 else ("等级升级" if int(station.get("upgrade_days", 0)) > 0 else "槽位建筑")
+		game.hud.hint(body, "%s施工仓　" % phase + " · ".join(need))
+		game.button(body, "卸下施工材料", func(): game.hud.result(Economy.donate(world, station.id) > 0, "建材已卸到工地。"))
 		if station.build > 0:
 			game.button(body,"离开工地",game.flight.dock)
 			return
@@ -661,7 +693,7 @@ func sidebar(body: Node, station: Dictionary) -> void:
 		UIKit.action_button(nav_row, "船坞", open_section.bind("yard"), "ghost", true, "", true)
 		UIKit.action_button(nav_row, "改装", open_section.bind("refit"), "ghost", true, "", true)
 		if station.build == 0 and not station.get("landing_only",false):
-			UIKit.action_button(nav_row,"模块武备",func(): preload("res://scripts/ui/station_armory.gd").open(game,station),"ghost")
+			UIKit.action_button(nav_row,"站防武备",func(): preload("res://scripts/ui/station_armory.gd").open(game,station),"ghost")
 		UIKit.action_button(nav_row, game.key_caption("离港","E"), game.flight.dock, "default", not vessel.is_empty(), "未登舰", true)
 		if vessel.is_empty():
 			var liners: Array = Economy.docked_liners(world, station.id)
@@ -721,7 +753,8 @@ func sidebar(body: Node, station: Dictionary) -> void:
 					hire.tooltip_text = "一次建站服务，工地另付建材和开工费。" if offer.ok else offer.reason
 				elif contractor.construction_contract.status == "working":
 					var site: Dictionary = world.ports[contractor.construction_contract.site]
-					game.hud.hint(body,"工程舰 #%d 正在「%s」施工，剩余 %d 日。完工后返厂。" % [contractor.id,site.name,site.build])
+					var rem_days := int(site.build) if int(site.build) > 0 else int(site.get("upgrade_days", 0))
+					game.hud.hint(body,"工程舰 #%d 正在「%s」施工，剩余 %d 日。完工后返厂。" % [contractor.id,site.name,rem_days])
 				else:
 					game.hud.hint(body,"已雇用工程舰 #%d · 随旗舰前往工地" % contractor.id)
 					game.button(body,"解除建站委托",func(): game.hud.result(world.ConstructionContract.cancel(world),"委托已解除，工程舰返厂。"))
@@ -815,9 +848,14 @@ func sidebar(body: Node, station: Dictionary) -> void:
 					var join_btn: Button = game.button(body, "加入 %s 阵营" % world.flag_name(int(station.flag)), func():
 						game.hud.result(Politics.join_faction(world, actor.id, int(station.flag)), "已加入 %s。" % world.flag_name(int(station.flag)), "当前无法加入该阵营。"))
 					join_btn.tooltip_text = "收益：信任 +15、领袖好感 +10、每 6 日领阵营俸禄、可受雇任站长。\n风险：敌对势力信任 -20，脱离原阵营信任 -15，战时将被敌方拦截。"
-				elif int(actor.flag) == int(station.flag) and int(world.factions[station.flag].leader) != actor.id and int(station.manager) != int(world.factions[station.flag].leader):
-					game.button(body, "受雇成为本站站长（不驾船）", func():
-						game.hud.result(Politics.employ_as_manager(world, actor.id, station.id), "已出任 %s 站长。" % station.name, "无法受雇出任本站站长。"))
+				elif int(actor.flag) == int(station.flag):
+					var reject: String = Politics.manager_rejection(world, actor.id, station.id)
+					var mgr_btn: Button = game.button(body, "受雇成为本站站长（不驾船）", func():
+						var msg: String = Politics.manager_rejection(world, actor.id, station.id)
+						game.hud.result(Politics.employ_as_manager(world, actor.id, station.id), "已出任 %s 站长。" % station.name, msg if not msg.is_empty() else "无法受雇出任本站站长。"), reject.is_empty())
+					if not reject.is_empty():
+						mgr_btn.tooltip_text = reject
+						game.hud.hint(body, "暂不可受雇站长：%s" % reject)
 			if vessel.is_empty():
 				game.hud.hint(body, "你目前不驾驶飞船（可在「资产」查看名下舰队或登舰）。")
 			else:

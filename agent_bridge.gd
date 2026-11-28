@@ -13,13 +13,31 @@ const Society = preload("res://scripts/campaign/society.gd")
 const ShareholderRelations = preload("res://scripts/campaign/shareholder_relations.gd")
 const Operations = preload("res://scripts/campaign/operations.gd")
 const PROTOCOL := 2
+const PROTOCOL_V3 := 3
 const MAX_BYTES := 16384
 const FreightNotice = preload("res://scripts/economy/freight_notice.gd")
 const WatchLog = preload("res://scripts/services/agent_watch_log.gd")
+const ActionRegistry = preload("res://scripts/agent/action_registry.gd")
+const ScopedObserver = preload("res://scripts/agent/scoped_observer.gd")
+const LocalHttpServer = preload("res://scripts/agent/local_http_server.gd")
+const StationActions = preload("res://scripts/agent/handlers/station_actions.gd")
+const MetaActions = preload("res://scripts/agent/handlers/meta_actions.gd")
+var registry: ActionRegistry
+var http_server: LocalHttpServer
+var _seq := 0
+var _last_summary: Dictionary = {}
+var _current_state_mode := "full"
+var _current_scopes: Array = []
 var intention := {"text":"","target":""}
 var watch_log
 var bound_actor_id := 0
 var allow_cheats := "--allow-cheats" in OS.get_cmdline_user_args() or "--allow-cheats" in OS.get_cmdline_args()
+
+func _init() -> void:
+	registry = ActionRegistry.new()
+	http_server = LocalHttpServer.new()
+	StationActions.register_into(registry, self)
+	MetaActions.register_into(registry, self)
 
 func attach_watch(layer: CanvasLayer) -> void:
 	var panel := preload("res://scripts/ui/agent_watch.gd").new()
@@ -64,14 +82,34 @@ var watch_mode := false
 var active_step: Dictionary = {}
 var _step_request: Dictionary = {}
 
-func start(path: String, watch: bool = false) -> bool:
+func start(path: String, watch: bool = false, enable_http: bool = true, http_port: int = 0) -> bool:
 	if not path.is_absolute_path() or not DirAccess.dir_exists_absolute(path):
 		return false
 	if not DirAccess.get_files_at(path).is_empty() or not DirAccess.get_directories_at(path).is_empty():
 		return false
 	directory = path
 	watch_mode = watch
-	return publish("ready.json", {"protocol":PROTOCOL,"supported_protocols":[1, 2],"pid":OS.get_process_id(),"watch":watch_mode})
+	var ready_payload := {
+		"protocol": PROTOCOL,
+		"supported_protocols": [1, 2, 3],
+		"pid": OS.get_process_id(),
+		"watch": watch_mode,
+	}
+	if enable_http and bound_actor_id == 0:
+		var listen_port := http_port
+		if listen_port == 0:
+			for arg in OS.get_cmdline_user_args() + OS.get_cmdline_args():
+				if String(arg).begins_with("--agent-port="):
+					listen_port = int(String(arg).get_slice("=", 1))
+		if http_server.start(self, listen_port):
+			ready_payload["http_url"] = http_server.base_url()
+			ready_payload["mcp_url"] = http_server.base_url() + "/mcp"
+			ready_payload["token"] = http_server.token
+	return publish("ready.json", ready_payload)
+
+func stop() -> void:
+	if http_server != null and http_server.running:
+		http_server.stop()
 
 func publish(filename: String, value: Dictionary) -> bool:
 	var path := directory.path_join(filename)
@@ -83,6 +121,8 @@ func publish(filename: String, value: Dictionary) -> bool:
 	return DirAccess.rename_absolute(path + ".tmp", path) == OK
 
 func poll(delta: float) -> void:
+	if http_server != null and http_server.running:
+		http_server.poll()
 	if not active_step.is_empty():
 		var finished := run_step(active_step,1)
 		if finished or int(active_step.processed) % 6 == 0:
@@ -124,6 +164,7 @@ func poll(delta: float) -> void:
 	if request is Dictionary and request.get("id") is String and request.id.length() in range(1,81):
 		if request.get("action") is String and request.get("args",{}) is Dictionary:
 			var args: Dictionary = request.get("args",{})
+			var req_mode := str(request.get("state_mode", "summary" if int(request.get("protocol", PROTOCOL)) >= PROTOCOL_V3 else "full"))
 			request_started.emit(request.action,args)
 			if watch_mode and request.action == "step" and game.playing and not game.world.succession:
 				var step := prepare_step(args)
@@ -133,7 +174,7 @@ func poll(delta: float) -> void:
 					return
 				result = step
 			else:
-				result = dispatch(request.action,args)
+				result = execute_direct(request.action, args, {"state_mode": req_mode, "emit_signals": false})
 		reply(request,result)
 	else:
 		reply({},result)
@@ -146,8 +187,7 @@ func reply(request: Dictionary, result: Dictionary) -> void:
 	# Keep the original request in the directory while its watched ticks are running.
 	# A client that times out can still recognize the outstanding action.
 	if not publish("response.json", result) or DirAccess.remove_absolute(directory.path_join("request.json")) != OK:
-		printerr("Agent bridge could not finalize the request and response files.")
-		game.get_tree().quit(3)
+		push_warning("Agent bridge could not finalize the request and response files.")
 	elif result.get("quit",false):
 		game.get_tree().quit()
 
@@ -155,7 +195,7 @@ func failure(code: String, detail: String = "") -> Dictionary:
 	var msg := detail
 	if msg.is_empty() and game != null and not str(game.notice_text).is_empty():
 		msg = str(game.notice_text)
-	return {"ok":false,"error":code,"detail":msg}
+	return ActionRegistry.enrich_error(code, msg)
 
 func integer(args: Dictionary, field: String, fallback: int, from: int, to: int) -> int:
 	var value: Variant = args.get(field,fallback)
@@ -175,8 +215,44 @@ func vector(value: Variant) -> Variant:
 func coords(point: Vector2) -> Array:
 	return [snappedf(point.x,0.01),snappedf(point.y,0.01)]
 
+func execute_direct(action: String, args: Dictionary = {}, opts: Dictionary = {}) -> Dictionary:
+	var prev_mode := _current_state_mode
+	var prev_scopes := _current_scopes
+	var emit_sig := bool(opts.get("emit_signals", true))
+	_current_state_mode = String(opts.get("state_mode", "summary" if int(opts.get("protocol", PROTOCOL_V3)) >= PROTOCOL_V3 else "full"))
+	_current_scopes = opts.get("scopes", []) if opts.get("scopes") is Array else []
+	if emit_sig:
+		request_started.emit(action, args)
+	var res := dispatch(action, args)
+	if emit_sig:
+		request_finished.emit(action, args, res)
+	_current_state_mode = prev_mode
+	_current_scopes = prev_scopes
+	return res
+
 func success(extra: Dictionary = {}) -> Dictionary:
-	return {"ok":true,"result":extra,"state":observe()}
+	_seq += 1
+	match _current_state_mode:
+		"none":
+			return {"ok": true, "seq": _seq, "result": extra}
+		"summary":
+			var full := observe()
+			var summary := ScopedObserver.build_summary(full, _seq)
+			var changed := ScopedObserver.compute_delta(_last_summary, summary)
+			_last_summary = summary.duplicate(true)
+			return {"ok": true, "seq": _seq, "result": extra, "summary": summary, "changed": changed}
+		"delta":
+			var full := observe()
+			var summary := ScopedObserver.build_summary(full, _seq)
+			var delta_view := ScopedObserver.compute_delta(_last_summary, summary)
+			_last_summary = summary.duplicate(true)
+			return {"ok": true, "seq": _seq, "result": extra, "delta": delta_view, "summary": summary}
+		"scoped":
+			var full := observe()
+			var w = game.world if game != null and game.playing else null
+			return {"ok": true, "seq": _seq, "result": extra, "state": ScopedObserver.build_scoped(full, w, _current_scopes, _seq)}
+		_:
+			return {"ok": true, "result": extra, "state": observe()}
 
 func observe() -> Dictionary:
 	if not game.playing:
@@ -315,7 +391,9 @@ func _observe_inner() -> Dictionary:
 		for port_id in region.ports:
 			var station: Dictionary = world.ports[port_id]
 			var entry := {"id":port_id,"name":station.name,"pos":coords(station.pos),"hostile":world.hostile(actor.flag,station.flag),
-				"planet_index":station.get("planet_index",null),"construction_days":station.build}
+				"planet_index":station.get("planet_index",null),"construction_days":station.build,
+				"station_model":station.get("station_model",""),"level":int(station.get("level",1)),
+				"upgrade_days":int(station.get("upgrade_days",0)),"slot_cap":Economy.StationCatalog.slot_cap(station)}
 			entry.operator = station.firm
 			entry.occupied_from = station.get("occupied_from",world.NEUTRAL)
 			if station.has("assault"):
@@ -623,7 +701,19 @@ func list_save_slots() -> Array:
 
 func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 	if action == "observe":
+		if args.has("scope") and args.scope is Array:
+			var prev_mode := _current_state_mode
+			var prev_scopes := _current_scopes
+			_current_state_mode = "scoped"
+			_current_scopes = args.scope
+			var out := success()
+			_current_state_mode = prev_mode
+			_current_scopes = prev_scopes
+			return out
 		return success()
+	var mod_handler := registry.get_handler(action)
+	if mod_handler.is_valid():
+		return mod_handler.call(args)
 	if action == "set_intent":
 		var text_value: Variant = args.get("text")
 		var target_value: Variant = args.get("target","")
@@ -678,23 +768,33 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 			var port: Dictionary = world.ports.get(vessel.get("dock",0),{})
 			if port.is_empty():
 				return failure("not_docked")
-			var offer := FreightNotice.offer(world,port)
+			var offer_list := FreightNotice.offers(world,port)
+			var offer: Dictionary = offer_list[0] if not offer_list.is_empty() else {}
 			if action == "freight_offer":
-				var result := {"offer":offer}
+				var result := {"offer":offer,"offers":offer_list}
 				if not offer.is_empty():
 					var dest: Dictionary = world.ports[offer.target]
 					result.destination = {"system":dest.system,"system_name":world.systems[dest.system].name,"port":dest.id,"name":dest.name}
 					result.route = Economy.flight_route(world,port.system,dest.system,Economy.MerchantSecurity.exclusions(world,vessel))
 				return success(result)
 			var submitted: Variant = args.get("offer")
-			if offer.is_empty() or not submitted is Dictionary:
+			if offer_list.is_empty() or not submitted is Dictionary:
 				return failure("freight_unavailable")
-			for key: String in offer:
-				if integer(submitted,key,-1,0,2147483647) != int(offer[key]):
-					return failure("freight_offer_changed")
-			if not FreightNotice.accept(world,offer):
+			var chosen := {}
+			for candidate: Dictionary in offer_list:
+				var ok_match := true
+				for key: String in candidate:
+					if integer(submitted,key,-1,0,2147483647) != int(candidate[key]):
+						ok_match = false
+						break
+				if ok_match:
+					chosen = candidate
+					break
+			if chosen.is_empty():
+				return failure("freight_offer_changed")
+			if not FreightNotice.accept(world,chosen):
 				return failure("freight_unavailable")
-			return success({"accepted":true})
+			return success({"accepted":true,"active_count":FreightNotice.active_list(world).size()})
 		"deliver_freight":
 			var port: Dictionary = world.ports.get(vessel.get("dock",0),{})
 			var checked := FreightNotice.delivery_check(world,port)
@@ -1281,11 +1381,25 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 			if vessel.is_empty():
 				return failure("not_in_flight")
 			var kind := integer(args,"module",-1,0,world.MODULES.size()-1)
-			var issue := Economy.construction_issue(world,kind,vessel.pos)
+			var model_id := str(args.get("model",""))
+			var lv := integer(args,"level",1,1,Economy.StationCatalog.LEVEL_MAX)
+			var issue := Economy.construction_issue(world,kind,vessel.pos,model_id,lv)
 			if not issue.is_empty():
 				return failure("construction_rejected",issue)
-			var site := Economy.deploy(world,kind,vessel.pos)
+			var site := Economy.deploy(world,kind,vessel.pos,model_id,lv)
 			return success({"port":site}) if site != 0 else failure("construction_rejected")
+		"upgrade_station":
+			var pid := integer(args,"port",world.active().loc,1,2147483647)
+			var issue := Economy.upgrade_issue(world,pid)
+			if not issue.is_empty():
+				return failure("upgrade_rejected",issue)
+			if not Economy.upgrade_station(world,pid):
+				return failure("upgrade_rejected")
+		"demolish_building":
+			var pid := integer(args,"port",world.active().loc,1,2147483647)
+			var slot_idx := integer(args,"slot",-1,0,Economy.StationCatalog.LEVEL_MAX * 2)
+			if not Economy.demolish_building(world,pid,slot_idx):
+				return failure("demolish_rejected")
 		"donate_materials":
 			var delivered := Economy.donate(world,world.active().loc)
 			return success({"quantity":delivered}) if delivered > 0 else failure("nothing_delivered")
@@ -1626,6 +1740,19 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 			var expected := integer(args,"expected_price",-1,0,2147483647)
 			if (args.has("expected_price") and expected < 0) or not Economy.buyout_charter(world,integer(args,"ship",vessel.get("id",0),1,2147483647),expected):
 				return failure("charter_buyout_rejected")
+		"pay_charter_deposit":
+			var expected_dep := integer(args,"expected_deposit",-1,0,2147483647)
+			var ship_id := integer(args,"ship",vessel.get("id",0),1,2147483647)
+			if (args.has("expected_deposit") and expected_dep < 0) or not Economy.pay_charter_deposit(world,ship_id,expected_dep):
+				return failure("charter_deposit_rejected")
+			return success({"ship":ship_id,"charter":Economy.charter_quote(world,ship_id)})
+		"pay_charter_installment":
+			var ship_id := integer(args,"ship",vessel.get("id",0),1,2147483647)
+			var amount := integer(args,"amount",0,1,2147483647)
+			var paid := Economy.pay_charter_installment(world,ship_id,amount)
+			if paid <= 0:
+				return failure("charter_installment_rejected")
+			return success({"ship":ship_id,"paid":paid,"charter":Economy.charter_quote(world,ship_id)})
 		"buy_ship":
 			if args.has("port") and integer(args,"port",0,1,2147483647) != world.active().loc:
 				return failure("not_at_port")
@@ -1812,7 +1939,7 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 		"apply_manager":
 			var port_id := integer(args, "port", world.active().get("loc", 0), 1, 2147483647)
 			if not Politics.employ_as_manager(world, world.player, port_id):
-				return failure("apply_manager_rejected")
+				return failure("apply_manager_rejected", Politics.manager_rejection(world, world.player, port_id))
 		"disembark":
 			if not world.disembark():
 				return failure("disembark_rejected","请先驾驶旗舰靠港。")

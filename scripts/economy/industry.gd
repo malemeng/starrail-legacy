@@ -5,10 +5,10 @@ enum Module { MINE, REFINERY, YARD, DEFENSE, HABITAT, SOLAR, CHEMICAL, ELECTRONI
 enum Storage { SOLID, LIQUID, CONTAINER }
 const SCRAP := Ware.SCRAP
 
-const Config = preload("res://data/economy/industry.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const StationData = preload("res://scripts/models/station_data.gd")
 const Treasury = preload("res://scripts/economy/station_treasury.gd")
-static var RULES: Dictionary = ordered_rules(Config.data)
+static var RULES: Dictionary = _init_rules()
 static var MARKET: Dictionary = RULES.commodity_market
 static var TARGET_STOCK: Array = RULES.wares.map(func(row): return int(row.get("target_stock",MARKET.target_stock)))
 static var WARE_ID: Dictionary = index_by_id(RULES.wares)
@@ -29,6 +29,42 @@ static var PROVISION_STOCK_TARGETS: Dictionary = {Ware.WATER:2*TARGET_STOCK[Ware
 static var BLACK_SEED: Dictionary = materials(RULES.colony.initial_black_market)
 static var RECIPES: Dictionary = compile_recipes()
 static var PRIMARY_RECIPES: Dictionary = index_primary_recipes()
+
+static func _init_rules() -> Dictionary:
+	ContentRegistry.subscribe("industry", refresh, 10)
+	return ordered_rules(ContentRegistry.get_data("economy.industry", {}))
+
+static func refresh() -> void:
+	RULES = ordered_rules(ContentRegistry.get_data("economy.industry", {}))
+	MARKET = RULES.commodity_market
+	TARGET_STOCK = RULES.wares.map(func(row): return int(row.get("target_stock",MARKET.target_stock)))
+	WARE_ID = index_by_id(RULES.wares)
+	DOCK_SUPPLIES = MARKET.dock_supplies.map(func(id): return WARE_ID[id])
+	MODULE_ID = index_by_id(RULES.modules)
+	STORAGE_ID = index_by_id(RULES.storage)
+	WARES = RULES.wares.map(func(row): return row.name)
+	MODULES = RULES.modules.map(func(row): return row.name)
+	BASE = RULES.wares.map(func(row): return int(row.price))
+	STORAGE = RULES.wares.map(func(row): return STORAGE_ID[row.storage])
+	STORAGE_CAPS = RULES.storage.map(func(row): return int(row.capacity))
+	WARES_BY_STORAGE = group_wares()
+	CONSTRUCTION = RULES.construction
+	FOUNDATION = materials(CONSTRUCTION.foundation.bill)
+	EXPANSION = materials(CONSTRUCTION.expansion.bill)
+	COLONY_NEEDS = RULES.colony.consumption.map(func(id): return WARE_ID[id])
+	PROVISION_STOCK_TARGETS = {Ware.WATER:2*TARGET_STOCK[Ware.WATER],Ware.RATIONS:2*TARGET_STOCK[Ware.RATIONS]}
+	BLACK_SEED = materials(RULES.colony.initial_black_market)
+	RECIPES = compile_recipes()
+	PRIMARY_RECIPES = index_primary_recipes()
+
+static func ware_ids() -> Array:
+	return RULES.wares.map(func(row): return String(row.id))
+
+static func module_ids() -> Array:
+	return RULES.modules.map(func(row): return String(row.id))
+
+static func storage_ids() -> Array:
+	return RULES.storage.map(func(row): return String(row.id))
 
 static func index_primary_recipes() -> Dictionary:
 	var map := {}
@@ -314,12 +350,26 @@ static func ship_quote(station: Dictionary, model: Dictionary) -> Dictionary:
 		method = "universal"
 	var materials := []
 	var material_cost := 0
+	var reference_material_cost := 0
+	var shortage_wares := []
 	var bill := vessel_recipe(model,method)
+	var ref_port := reference_port()
+	ref_port.tariff_flag = station.get("tariff_flag", -1)
+	ref_port.tariff_rate = station.get("tariff_rate", 0.0)
 	for ware: int in bill:
 		var units: int = bill[ware]
 		var cost := lot_quote(station,ware,units,true).y
-		materials.append({"ware":ware,"units":units,"cost":cost})
+		var ref_cost := lot_quote(ref_port,ware,units,true).y
+		materials.append({"ware":ware,"units":units,"cost":cost,"ref_cost":ref_cost})
 		material_cost += cost
+		reference_material_cost += ref_cost
+		var target := roundi(stock_target(ware))
+		var cur_stock := StationData.market_quantity(station, ware)
+		if cur_stock < roundi(target * 0.85) and cost > ref_cost:
+			shortage_wares.append({"ware":ware,"stock":cur_stock,"target":target,"deficit":maxi(1, target - cur_stock),
+				"premium_pct":roundi((float(cost) / float(maxi(1, ref_cost)) - 1.0) * 100.0)})
+	shortage_wares.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.premium_pct) > int(b.premium_pct))
+	var material_premium_pct := roundi((float(material_cost) / float(maxi(1, reference_material_cost)) - 1.0) * 100.0) if reference_material_cost > 0 else 0
 	var market: Dictionary = RULES.ship_market
 	var hours := labor_hours(model,method)
 	var labor_cost := labor_charge(hours)
@@ -327,6 +377,7 @@ static func ship_quote(station: Dictionary, model: Dictionary) -> Dictionary:
 	var fee := roundi(cost * float(market.yard_overhead_rate))
 	var tax := roundi((cost + fee) * float(station.get("tax_rate",0)))
 	return {"method":method,"local_buildable":buildable,"materials":materials,"material_cost":material_cost,
+		"reference_material_cost":reference_material_cost,"material_premium_pct":material_premium_pct,"shortage_wares":shortage_wares,
 		"labor_hours":hours,"hourly_wage":market.shipwright_hourly_wage,"labor_cost":labor_cost,
 		"yard_fee":fee,"tax":tax,"price":cost+fee+tax}
 

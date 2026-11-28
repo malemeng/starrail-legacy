@@ -2,7 +2,7 @@ extends RefCounted
 
 const Industry = preload("res://scripts/economy/industry.gd")
 const Diagnostics = preload("res://scripts/services/ship_diagnostics.gd")
-const ArmsMarket = preload("res://data/economy/arms_market.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const StationData = preload("res://scripts/models/station_data.gd")
 static var BASE: Array = Industry.BASE
 const Hulls = preload("res://hull_catalog.gd")
@@ -13,7 +13,7 @@ const OperatingArea = preload("res://scripts/economy/operating_area.gd")
 const Defenses = preload("res://scripts/battle/defenses.gd")
 const FleetOrder = preload("res://scripts/models/fleet_order.gd")
 const StationGeometry = preload("res://scripts/models/station_geometry.gd")
-const StationDesign = preload("res://scripts/models/station_design.gd")
+const StationCatalog = preload("res://scripts/models/station_catalog.gd")
 const LOCAL_DISTANCE_PER_DAY := 120.0
 
 static func colony_defaults(wild: bool, ready: bool = true) -> Dictionary:
@@ -49,7 +49,23 @@ static func demand(station: Dictionary) -> int:
 	return (int(station.get("provision_person_days",0)) + int(station.pop)) / int(Industry.RULES.colony.person_days_per_unit)
 
 static func initialize_station(world, station: Dictionary, ready: bool) -> void:
+	if not station.has("planet_index"):
+		if not station.has("station_model"):
+			station.station_model = StationCatalog.default_model_for_module(int(station.get("module", 0)))
+		if not station.has("level"):
+			var wild: bool = world.systems[station.system].get("wild", false)
+			if station.get("capital_yard", false):
+				station.level = 5
+			elif not ready:
+				station.level = 1
+			elif wild:
+				station.level = 2
+			else:
+				station.level = 3
+		station.upgrade_days = int(station.get("upgrade_days", 0))
+		station.upgrade_target = int(station.get("upgrade_target", 0))
 	Industry.setup(world, station, ready)
+	StationCatalog.sync_station_stats(station)
 	world.Treasury.open(world,station,ready)
 	if ready and Industry.Module.YARD in station.modules:
 		var cheapest := -1
@@ -352,7 +368,7 @@ static func purchase_ship(world, buyer_id: int, port_id: int, kind: int, take_co
 static func charter_quote(world, ship_id: int) -> Dictionary:
 	var vessel: Dictionary = world.ships.get(ship_id,{})
 	var charter: Dictionary = vessel.get("charter",{})
-	var quote := {"ok":false,"price":0,"port":0,"reason":""}
+	var quote := {"ok":false,"price":0,"port":0,"reason":"","financed":false,"locked_price":0,"paid":0,"remaining":0,"deposit":0,"can_deposit":false,"monthly_fee":0,"next_fee_day":0,"arrears":0}
 	if charter.is_empty() or vessel.owner != 0 or charter.operator != world.player:
 		quote.reason = "没有这艘船的承租权"
 		return quote
@@ -361,18 +377,118 @@ static func charter_quote(world, ship_id: int) -> Dictionary:
 	if port.is_empty():
 		quote.reason = "登记港已不存在"
 		return quote
+	var market: Dictionary = Industry.RULES.ship_market
 	quote.replacement_price = ship_quote(port,vessel.kind).price
-	quote.price = ceili(quote.replacement_price * Industry.RULES.ship_market.charter_buyout_share)
-	quote.depreciation = quote.replacement_price - quote.price
-	if port.build > 0 or vessel.dock != charter.port or world.active().loc != charter.port:
+	var full_buyout := ceili(quote.replacement_price * float(market.charter_buyout_share))
+	quote.depreciation = quote.replacement_price - full_buyout
+	var financed := charter.has("locked_price")
+	quote.financed = financed
+	if financed:
+		quote.locked_price = int(charter.locked_price)
+		quote.paid = int(charter.get("paid", 0))
+		quote.remaining = maxi(0, int(charter.get("remaining", quote.locked_price - quote.paid)))
+		quote.price = quote.remaining
+		quote.deposit = 0
+		quote.monthly_fee = maxi(1, ceili(float(quote.remaining) * float(market.get("charter_monthly_fee_rate", 0.03)))) if quote.remaining > 0 else 0
+		quote.next_fee_day = int(charter.get("next_fee_day", world.day + int(market.get("charter_fee_period_days", 30))))
+		quote.arrears = int(charter.get("arrears", 0))
+	else:
+		quote.locked_price = full_buyout
+		quote.price = full_buyout
+		quote.remaining = full_buyout
+		quote.deposit = ceili(full_buyout * float(market.get("charter_deposit_share", 0.30)))
+	var at_registry: bool = port.build == 0 and vessel.dock == charter.port and world.active().loc == charter.port
+	if not at_registry:
 		quote.reason = "人和船都须在登记港"
 	elif not allowed(world,vessel,port):
 		quote.reason = "登记港目前禁止交易"
-	elif world.active().wallet < quote.price:
-		quote.reason = "还需 ¢%d" % (quote.price - world.active().wallet)
 	else:
-		quote.ok = true
+		quote.can_deposit = (not financed) and world.active().wallet >= quote.deposit
+		if world.active().wallet < quote.price:
+			quote.reason = "还需 ¢%d" % (quote.price - world.active().wallet)
+		else:
+			quote.ok = true
 	return quote
+
+static func pay_charter_deposit(world, ship_id: int, expected_deposit: int = -1) -> bool:
+	var quote := charter_quote(world, ship_id)
+	if quote.financed or not quote.can_deposit or (expected_deposit >= 0 and expected_deposit != quote.deposit):
+		return false
+	var vessel: Dictionary = world.ships[ship_id]
+	var deposit := int(quote.deposit)
+	var locked := int(quote.locked_price)
+	var period := int(Industry.RULES.ship_market.get("charter_fee_period_days", 30))
+	world.credit(world.player, -deposit, vessel, "配舰定金")
+	world.Treasury.post(world, world.ports[quote.port], deposit, "船坞售舰")
+	vessel.charter.locked_price = locked
+	vessel.charter.paid = deposit
+	vessel.charter.remaining = maxi(0, locked - deposit)
+	vessel.charter.next_fee_day = world.day + period
+	vessel.charter.arrears = 0
+	world.event("%s 支付 ¢%d 定金锁定 %s #%d 买断价 ¢%d（尾款 ¢%d，每 %d 日计收 3%% 融资费）。" % [
+		world.active().name, deposit, world.HULLS[vessel.kind], ship_id, locked, vessel.charter.remaining, period])
+	if vessel.charter.remaining <= 0:
+		vessel.erase("charter")
+		vessel.owner = world.player
+	return true
+
+static func pay_charter_installment(world, ship_id: int, amount: int) -> int:
+	if amount <= 0:
+		return 0
+	var quote := charter_quote(world, ship_id)
+	if not quote.financed or quote.remaining <= 0:
+		return 0
+	var port: Dictionary = world.ports.get(quote.port, {})
+	var vessel: Dictionary = world.ships[ship_id]
+	if port.is_empty() or port.build > 0 or vessel.dock != quote.port or world.active().loc != quote.port or not allowed(world, vessel, port):
+		return 0
+	var pay := mini(amount, mini(quote.remaining, int(world.active().wallet)))
+	if pay <= 0:
+		return 0
+	world.credit(world.player, -pay, vessel, "配舰分期")
+	world.Treasury.post(world, port, pay, "船坞售舰")
+	vessel.charter.paid = int(vessel.charter.get("paid", 0)) + pay
+	vessel.charter.remaining = maxi(0, int(vessel.charter.get("remaining", 0)) - pay)
+	if vessel.charter.remaining <= 0:
+		vessel.erase("charter")
+		vessel.owner = world.player
+		world.event("%s 付清最后一笔 ¢%d 尾款，%s #%d 已转为私产。" % [world.active().name, pay, world.HULLS[vessel.kind], ship_id])
+	else:
+		world.event("%s 补缴配舰尾款 ¢%d，尚余 ¢%d。" % [world.active().name, pay, vessel.charter.remaining])
+	return pay
+
+static func daily_charter_financing(world) -> void:
+	var market: Dictionary = Industry.RULES.ship_market
+	var rate := float(market.get("charter_monthly_fee_rate", 0.03))
+	var period := int(market.get("charter_fee_period_days", 30))
+	for vessel: Dictionary in world.ships.values():
+		var charter: Dictionary = vessel.get("charter", {})
+		if charter.is_empty() or not charter.has("locked_price"):
+			continue
+		var remaining := int(charter.get("remaining", 0))
+		if remaining <= 0:
+			continue
+		var due_day := int(charter.get("next_fee_day", world.day + period))
+		if world.day < due_day:
+			continue
+		charter.next_fee_day = world.day + period
+		var op_id := int(charter.get("operator", 0))
+		var actor: Dictionary = world.people.get(op_id, {})
+		if actor.is_empty() or not actor.alive:
+			continue
+		var fee := maxi(1, ceili(float(remaining) * rate))
+		var port: Dictionary = world.ports.get(int(charter.get("port", 0)), {})
+		if int(actor.wallet) >= fee:
+			world.credit(op_id, -fee, vessel, "配舰融资费")
+			if not port.is_empty():
+				world.Treasury.post(world, port, fee, "配舰融资费")
+			if op_id == world.player:
+				world.event("已扣缴 %s #%d 月度融资费 ¢%d（剩余尾款 ¢%d）。" % [world.HULLS[vessel.kind], vessel.id, fee, remaining])
+		else:
+			charter.remaining = remaining + fee
+			charter.arrears = int(charter.get("arrears", 0)) + fee
+			if op_id == world.player:
+				world.event("余额不足支付 ¢%d 配舰融资费，已滚入尾款本金（当前尾款 ¢%d）。" % [fee, charter.remaining])
 
 static func buyout_charter(world, ship_id: int, expected_price: int = -1) -> bool:
 	var quote := charter_quote(world,ship_id)
@@ -483,16 +599,10 @@ static func supply_fleet(world, port_id: int) -> int:
 			serviced += 1
 	return serviced
 
-static func design_issue(world, station: Dictionary, cells: Array) -> String:
+static func site_overlap_issue(world, station: Dictionary) -> String:
 	if station.has("planet_index"):
-		return "地表港没有轨道装配格。"
-	var kinds := StationDesign.kinds(station)
-	if cells.size() != kinds.size():
-		return "每个已安装或在建模块都须占用一格。"
-	var conflict := StationDesign.issue(cells)
-	if not conflict.is_empty():
-		return conflict
-	var geometry := StationGeometry.layout(station,cells)
+		return "地表港没有轨道空间站体。"
+	var geometry := StationGeometry.layout(station)
 	var region: Dictionary = world.systems[station.system]
 	if StationGeometry.intersects_body(geometry,region.sun) or (region.has("companion") and StationGeometry.intersects_body(geometry,region.companion)):
 		return "站体会与恒星重叠。"
@@ -517,7 +627,7 @@ static func build_ship_for(world, pos: Vector2) -> int:
 		return 0
 	var reach: float = Industry.CONSTRUCTION.ship_work_range
 	if Hulls.can_build_station(vessel.kind) and vessel.dock == 0 and not vessel.locked and Vector2(vessel.pos).distance_to(pos) <= reach:
-		var occupied: bool = world.ports.values().any(func(port): return port.build > 0 and port.get("construction_ship",0) == vessel.id)
+		var occupied: bool = world.ports.values().any(func(port): return (port.build > 0 or int(port.get("upgrade_days", 0)) > 0) and port.get("construction_ship",0) == vessel.id)
 		if not occupied:
 			return vessel.id
 	for ship: Dictionary in world.ships.values():
@@ -528,17 +638,22 @@ static func build_ship_for(world, pos: Vector2) -> int:
 			return ship.id
 	return 0
 
-static func construction_issue(world, kind: int, pos: Vector2, cells: Array = []) -> String:
+static func construction_issue(world, kind: int, pos: Vector2, model_id: String = "", target_level: int = 1) -> String:
 	var vessel: Dictionary = world.ride()
-	var terms: Dictionary = Industry.CONSTRUCTION.foundation
+	var resolved_model := StationCatalog.default_model_for_module(kind) if model_id.is_empty() else model_id
+	if not StationCatalog.valid_model(resolved_model):
+		return "请选择有效的空间站型号。"
+	if not StationCatalog.valid_level(target_level):
+		return "请选择有效的空间站等级（Lv1~Lv5）。"
+	var terms: Dictionary = StationCatalog.build_terms(target_level)
 	if vessel.is_empty() or vessel.dock != 0 or vessel.layer or vessel.system < 0 or vessel.locked:
 		return "请离港并离开交战区域，在星系内选址。"
 	if kind not in range(world.MODULES.size()):
-		return "请选择有效产业模块。"
+		return "请选择有效初始建筑。"
 	if build_ship_for(world,pos) == 0:
 		return "需要自驾或雇用一艘带轨道施工设备的工程巡洋舰，并使其抵达工地附近（%d 单位内）。" % int(Industry.CONSTRUCTION.ship_work_range)
-	if world.active().wallet < terms.credits:
-		return "设立工地需要 ¢%d。" % int(terms.credits)
+	if world.active().wallet < int(terms.credits):
+		return "建造 Lv%d 空间站需要 ¢%d。" % [target_level, int(terms.credits)]
 	var region: Dictionary = world.systems[vessel.system]
 	if region.ports.filter(func(id): return not world.ports[id].has("planet_index")).size() >= Industry.CONSTRUCTION.max_sites:
 		return "本星系的轨道站已达上限。"
@@ -546,40 +661,48 @@ static func construction_issue(world, kind: int, pos: Vector2, cells: Array = []
 	if orbit < 0:
 		return "请在一颗行星的引力圈内选址，泊位须高于地表至少 %d 单位。" % int(Industry.CONSTRUCTION.minimum_altitude)
 	var heading := pos.angle_to_point(region.planets[orbit].pos)
-	var site := {"pos":pos,"berth_heading":heading,"module":kind,"build":terms.days,"modules":[],"system":vessel.system,"id":world.next_id}
+	var site := {"pos":pos,"berth_heading":heading,"module":kind,"station_model":resolved_model,"level":target_level,"build":int(terms.days),"modules":[],"system":vessel.system,"id":world.next_id}
 	var offset := StationGeometry.berth_for_core(site,Vector2.ZERO,heading)
 	if Vector2(region.planets[orbit].pos).distance_to(pos-offset) > Celestial.gravity_radius(region,region.planets[orbit]):
 		return "该处泊位过于靠近引力圈外沿，须将空间站核心置于行星引力圈内。"
-	var planned := StationDesign.cells(site) if cells.is_empty() else cells
-	return design_issue(world,site,planned)
+	return site_overlap_issue(world,site)
 
-static func deploy(world, kind: int, pos: Vector2, cells: Array = []) -> int:
-	if not construction_issue(world,kind,pos,cells).is_empty():
+static func deploy(world, kind: int, pos: Vector2, model_id: String = "", target_level: int = 1) -> int:
+	var resolved_model := StationCatalog.default_model_for_module(kind) if model_id.is_empty() else model_id
+	if not construction_issue(world,kind,pos,resolved_model,target_level).is_empty():
 		return 0
 	var vessel: Dictionary = world.ride()
 	var region: Dictionary = world.systems[vessel.system]
 	var orbit := Celestial.orbit_at(region,pos)
 	var heading := pos.angle_to_point(region.planets[orbit].pos)
 	var builder := build_ship_for(world,pos)
-	var terms: Dictionary = Industry.CONSTRUCTION.foundation
-	var port_id: int = world.port(vessel.system, "%s · %s站 %s" % [world.active().house, world.MODULES[kind], world.next_id], pos, world.active().flag, world.player, kind, false)
-	world.credit(world.player,-int(terms.credits),world.ports[port_id],"设立工地")
-	world.ports[port_id].orbit = orbit
-	world.ports[port_id].berth_heading = heading
-	world.ports[port_id].design_cells = StationDesign.cells(world.ports[port_id]) if cells.is_empty() else cells.duplicate()
-	world.ports[port_id].construction_ship = builder
-	world.ports[port_id].scan = true
-	world.ports[port_id].build = int(terms.days)
+	var terms: Dictionary = StationCatalog.build_terms(target_level)
+	var m_short := String(StationCatalog.model_spec(resolved_model).short)
+	var port_id: int = world.port(vessel.system, "%s · %s站 %s" % [world.active().house, m_short, world.next_id], pos, world.active().flag, world.player, kind, false)
+	var site: Dictionary = world.ports[port_id]
+	site.station_model = resolved_model
+	site.level = target_level
+	site.upgrade_days = 0
+	site.upgrade_target = 0
+	site.orbit = orbit
+	site.berth_heading = heading
+	site.construction_ship = builder
+	site.scan = true
+	site.build = int(terms.days)
+	StationCatalog.sync_station_stats(site)
+	world.credit(world.player,-int(terms.credits),site,"设立 Lv%d 工地" % target_level)
 	if world.ships[builder].has("construction_contract"):
 		world.ConstructionContract.assign_site(world,builder,port_id)
-	world.event("已铺设工地，运齐材料后施工 %d 日。" % int(terms.days))
+	world.event("已铺设 Lv%d %s工地，运齐材料后施工 %d 日。" % [target_level, String(StationCatalog.model_spec(resolved_model).name), int(terms.days)])
 	return port_id
 
 static func build_requirements(station: Dictionary) -> Dictionary:
-	if station.build > 0:
-		return Industry.FOUNDATION
-	if station.expansion > 0:
-		return Industry.EXPANSION
+	if int(station.get("build", 0)) > 0:
+		return StationCatalog.build_terms(StationCatalog.level_of(station)).bill
+	if int(station.get("upgrade_days", 0)) > 0:
+		return StationCatalog.upgrade_terms(StationCatalog.level_of(station)).get("bill", {})
+	if int(station.get("expansion", 0)) > 0:
+		return StationCatalog.building_terms().bill
 	return {}
 
 static func build_funded(station: Dictionary) -> bool:
@@ -595,56 +718,112 @@ static func fund_from_ship(vessel: Dictionary, station: Dictionary) -> int:
 		total += moved
 	return total
 
+static func _fund_from_station_stock(station: Dictionary) -> int:
+	var total := 0
+	var bill := build_requirements(station)
+	var inventory := Industry.station_data(station)
+	for ware in bill:
+		var need := inventory.construction_needed(ware, bill, false)
+		if need > 0:
+			var moved := inventory.withdraw(ware, need)
+			if moved > 0:
+				inventory.deliver_construction(ware, moved, bill)
+				total += moved
+	return total
+
 static func donate(world, port_id: int) -> int:
 	var vessel: Dictionary = world.ride()
 	var station: Dictionary = world.ports.get(port_id, {})
-	if vessel.is_empty() or vessel.dock != port_id or station.is_empty() or not world.oversees(station.owner):
+	if station.is_empty() or not world.oversees(station.owner):
 		return 0
-	return fund_from_ship(vessel,station)
+	var total := _fund_from_station_stock(station)
+	if not vessel.is_empty() and vessel.dock == port_id:
+		total += fund_from_ship(vessel, station)
+	return total
 
-static func redesign(world, port_id: int, cells: Array) -> bool:
-	var station: Dictionary = world.ports.get(port_id,{})
+static func upgrade_issue(world, port_id: int) -> String:
+	var station: Dictionary = world.ports.get(port_id, {})
+	if station.is_empty() or station.has("planet_index"):
+		return "地表港不支持空间站等级升级。"
+	if not world.Dividends.can_manage(world, station):
+		return "无权管理该空间站。"
+	if station.build > 0:
+		return "空间站主体尚未竣工。"
+	if int(station.get("upgrade_days", 0)) > 0:
+		return "空间站正在扩建升级中。"
+	if station.expansion > 0:
+		return "请等待当前槽位建筑施工完成。"
+	var lv := StationCatalog.level_of(station)
+	if lv >= StationCatalog.LEVEL_MAX:
+		return "该空间站已达最高等级（Lv%d）。" % StationCatalog.LEVEL_MAX
+	var terms := StationCatalog.upgrade_terms(lv)
+	if world.active().wallet < int(terms.credits):
+		return "升级至 Lv%d 需要 ¢%d。" % [int(terms.target), int(terms.credits)]
+	var builder := build_ship_for(world, Vector2(station.pos))
+	if builder == 0:
+		return "升级空间站需要自驾或雇用的工程巡洋舰抵达站点附近（%d 单位内）。" % int(Industry.CONSTRUCTION.ship_work_range)
+	var probe := station.duplicate()
+	probe.level = int(terms.target)
+	var overlap := site_overlap_issue(world, probe)
+	if not overlap.is_empty():
+		return "升级后站体规模扩大：" + overlap
+	return ""
+
+static func upgrade_station(world, port_id: int) -> bool:
+	if not upgrade_issue(world, port_id).is_empty():
+		return false
+	var station: Dictionary = world.ports[port_id]
+	var lv := StationCatalog.level_of(station)
+	var terms := StationCatalog.upgrade_terms(lv)
+	var builder := build_ship_for(world, Vector2(station.pos))
+	world.credit(world.player, -int(terms.credits), station, "空间站升级 Lv%d" % int(terms.target))
+	station.upgrade_days = int(terms.days)
+	station.upgrade_target = int(terms.target)
+	station.construction_ship = builder
+	_fund_from_station_stock(station)
 	var vessel: Dictionary = world.ride()
-	if station.is_empty() or vessel.get("dock",0) != port_id or not world.oversees(station.owner):
-		return false
-	if not design_issue(world,station,cells).is_empty():
-		return false
-	station.design_cells = cells.duplicate()
+	if not vessel.is_empty() and vessel.dock == port_id:
+		fund_from_ship(vessel, station)
+	if world.ships[builder].has("construction_contract"):
+		world.ConstructionContract.assign_site(world, builder, port_id)
+	world.event("%s 启动升级工程（Lv%d → Lv%d），运齐材料后施工 %d 日。" % [station.name, lv, int(terms.target), int(terms.days)])
 	return true
 
-static func expansion_cell(world, station: Dictionary, kind: int, existing: Array) -> Vector2i:
-	if kind not in range(world.MODULES.size()):
-		return StationDesign.AUTO
-	var draft := station.duplicate()
-	draft.extension = kind
-	draft.expansion = int(Industry.CONSTRUCTION.expansion.days)
-	for candidate: Vector2i in StationDesign.DEFAULT_CELLS:
-		if design_issue(world,draft,existing + [candidate]).is_empty():
-			return candidate
-	return StationDesign.AUTO
-
-static func expand(world, port_id: int, kind: int, cell: Vector2i = StationDesign.AUTO, revised_cells: Array = []) -> bool:
+static func expand(world, port_id: int, kind: int) -> bool:
 	var vessel: Dictionary = world.ride()
 	var station: Dictionary = world.ports.get(port_id, {})
-	if kind not in range(world.MODULES.size()) or vessel.is_empty() or station.is_empty() or vessel.dock != station.id or not world.oversees(station.owner):
+	if kind not in range(world.MODULES.size()) or station.is_empty() or not world.Dividends.can_manage(world, station):
 		return false
-	var terms: Dictionary = Industry.CONSTRUCTION.expansion
-	if station.build > 0 or station.expansion > 0 or station.modules.size() >= Industry.CONSTRUCTION.max_modules or world.active().wallet < terms.credits:
+	if station.has("planet_index"):
 		return false
-	var draft := station.duplicate()
-	draft.extension = kind
-	draft.expansion = int(terms.days)
-	var installed := StationDesign.cells(station) if revised_cells.is_empty() else revised_cells
-	if cell == StationDesign.AUTO:
-		cell = expansion_cell(world,station,kind,installed)
-	var planned := installed + [cell]
-	if cell == StationDesign.AUTO or not design_issue(world,draft,planned).is_empty():
+	var terms: Dictionary = StationCatalog.building_terms()
+	if station.build > 0 or int(station.get("upgrade_days", 0)) > 0 or station.expansion > 0:
 		return false
-	world.credit(world.player,-int(terms.credits),station,"扩建")
+	if station.modules.size() >= StationCatalog.slot_cap(station) or world.active().wallet < int(terms.credits):
+		return false
+	world.credit(world.player, -int(terms.credits), station, "建造槽位建筑")
 	station.extension = kind
 	station.expansion = int(terms.days)
-	station.design_cells = planned
-	fund_from_ship(vessel,station)
+	_fund_from_station_stock(station)
+	if not vessel.is_empty() and vessel.dock == station.id:
+		fund_from_ship(vessel, station)
+	return true
+
+static func demolish_building(world, port_id: int, slot_index: int) -> bool:
+	var station: Dictionary = world.ports.get(port_id, {})
+	if station.is_empty() or station.has("planet_index") or not world.Dividends.can_manage(world, station):
+		return false
+	if station.build > 0 or station.expansion > 0 or int(station.get("upgrade_days", 0)) > 0:
+		return false
+	if slot_index < 0 or slot_index >= station.modules.size():
+		return false
+	var removed: int = int(station.modules[slot_index])
+	station.modules.remove_at(slot_index)
+	if not station.modules.is_empty():
+		station.module = int(station.modules[0])
+	Industry.update_market(station)
+	StationCatalog.sync_station_stats(station)
+	world.event("%s 已拆除 %d 号槽位的「%s」。" % [station.name, slot_index + 1, world.MODULES[removed]])
 	return true
 
 static func assign(world, ship_id: int, person_id: int, kind: String, source: int = 0, target: int = 0) -> bool:
@@ -951,7 +1130,7 @@ static func plan_provisions(world, station: Dictionary, inventory: StationData) 
 		threshold = 20
 	if station.shortage < threshold:
 		return
-	if station.expansion > 0 or station.modules.size() >= Industry.CONSTRUCTION.max_modules:
+	if station.expansion > 0 or int(station.get("upgrade_days", 0)) > 0 or station.modules.size() >= StationCatalog.slot_cap(station):
 		return
 	var water := Industry.Ware.WATER
 	var food := Industry.Ware.RATIONS
@@ -971,21 +1150,18 @@ static func plan_provisions(world, station: Dictionary, inventory: StationData) 
 		kind = Industry.Module.HABITAT
 	if kind < 0:
 		return
-	var bill: Dictionary = Industry.EXPANSION
-	var terms: Dictionary = Industry.CONSTRUCTION.expansion
+	var terms: Dictionary = StationCatalog.building_terms()
+	var bill: Dictionary = terms.bill
 	if world.Treasury.available(station) < int(terms.credits)+buffer*price(station,food,true):
 		return
 	for ware: int in bill:
 		if inventory.available(ware) < inventory.construction_needed(ware,bill,false):
 			return
-	var cells := StationDesign.cells(station)
-	var cell := expansion_cell(world,station,kind,cells)
-	if cell == StationDesign.AUTO or not world.Treasury.post(world,station,-int(terms.credits),"民生扩建"):
+	if not world.Treasury.post(world,station,-int(terms.credits),"民生扩建"):
 		return
 	for ware: int in bill:
 		var moved := inventory.withdraw(ware,inventory.construction_needed(ware,bill,false))
 		inventory.deliver_construction(ware,moved,bill)
-	station.design_cells = cells+[cell]
 	station.extension = kind
 	station.expansion = int(terms.days)
 
@@ -997,29 +1173,48 @@ static func produce(world, station: Dictionary) -> void:
 		var builder: Dictionary = world.ships.get(station.get("construction_ship",0),{})
 		if station.has("construction_ship") and (builder.is_empty() or builder.layer or builder.system != station.system or builder.locked or Vector2(builder.pos).distance_to(station.pos) > float(Industry.CONSTRUCTION.ship_work_range)):
 			return
-		if inventory.construction_funded(Industry.FOUNDATION):
+		var req := build_requirements(station)
+		if inventory.construction_funded(req):
 			station.build = maxi(0, station.build - 6)
 			if station.build == 0:
-				inventory.consume_construction(Industry.FOUNDATION)
-				station.modules.append(station.module)
+				inventory.consume_construction(req)
+				if station.modules.is_empty():
+					station.modules.append(station.module)
 				if not station.has("equity"):
 					world.Capital.register_site(station)
 				Industry.update_market(station)
-				world.event(station.name + "竣工。")
+				StationCatalog.sync_station_stats(station)
+				world.event("%s（%s）竣工。" % [station.name, StationCatalog.tier_title(station)])
 				if builder.has("construction_contract"):
 					world.ConstructionContract.advance(world,builder)
 		return
-	if world.day % 30 == 0 and station.expansion == 0:
+	if int(station.get("upgrade_days", 0)) > 0:
+		var builder: Dictionary = world.ships.get(station.get("construction_ship",0),{})
+		var builder_ready: bool = not station.has("construction_ship") or (not builder.is_empty() and not builder.layer and builder.system == station.system and not builder.locked and Vector2(builder.pos).distance_to(station.pos) <= float(Industry.CONSTRUCTION.ship_work_range))
+		var req := build_requirements(station)
+		if builder_ready and inventory.construction_funded(req):
+			station.upgrade_days = maxi(0, int(station.upgrade_days) - 6)
+			if station.upgrade_days == 0:
+				inventory.consume_construction(req)
+				station.level = clampi(int(station.get("upgrade_target", StationCatalog.level_of(station) + 1)), StationCatalog.LEVEL_MIN, StationCatalog.LEVEL_MAX)
+				station.upgrade_target = 0
+				StationCatalog.sync_station_stats(station)
+				world.event("%s 扩建升级竣工，现为 %s。" % [station.name, StationCatalog.tier_title(station)])
+				if builder.has("construction_contract"):
+					world.ConstructionContract.advance(world,builder)
+	if world.day % 30 == 0 and station.expansion == 0 and int(station.get("upgrade_days", 0)) == 0:
 		plan_provisions(world,station,inventory)
-	elif station.expansion > 0 and inventory.construction_funded(Industry.EXPANSION):
+	elif station.expansion > 0 and inventory.construction_funded(build_requirements(station)):
+		var req := build_requirements(station)
 		station.expansion = maxi(0, station.expansion - 6)
 		if station.expansion == 0:
-			inventory.consume_construction(Industry.EXPANSION)
+			inventory.consume_construction(req)
 			station.modules.append(station.extension)
 			Industry.update_market(station)
-			station.pop_cap += int(Industry.CONSTRUCTION.housing_expansion if station.extension == Industry.Module.HABITAT else Industry.CONSTRUCTION.standard_expansion)
+			StationCatalog.sync_station_stats(station)
+			var built_name: String = world.MODULES[int(station.extension)]
 			station.extension = -1
-			world.event("%s 的扩建模块竣工。" % station.name)
+			world.event("%s 的槽位建筑「%s」竣工。" % [station.name, built_name])
 	if station.has("surface_yields"):
 		world.PlanetPorts.harvest(station,inventory)
 	var yard_slot := 0
@@ -1102,7 +1297,7 @@ static func shipyard(world, station: Dictionary, inventory: StationData = null, 
 	# Reserve this month's available worker shifts. Each YARD module (slipway) builds at most 1 hull at a time.
 	if station.get("yard_labor_day",-1) != world.day:
 		var market: Dictionary = Industry.RULES.ship_market
-		station.yard_hours = floori(station.pop * float(market.shipyard_workforce_share)) * int(market.worker_hours_per_month)
+		station.yard_hours = floori(station.pop * float(market.shipyard_workforce_share) * StationCatalog.production_multiplier(station, Industry.Module.YARD)) * int(market.worker_hours_per_month)
 		station.yard_labor_day = world.day
 	if station.yard_hours <= 0:
 		return
@@ -1154,7 +1349,7 @@ static func run_module(world, station: Dictionary, kind: int, inventory: Station
 	var field: Dictionary = world.systems[station.system]
 	var manager_data: Dictionary = world.people.get(station.manager,{})
 	var management := float(manager_data.stats.stewardship) if not manager_data.is_empty() else 6.0
-	var efficiency := 1.0
+	var efficiency := StationCatalog.production_multiplier(station, kind)
 	if station.shortage == 0 and Industry.Module.HABITAT in station.modules:
 		efficiency += clampf(float(station.pop) / station.pop_cap,0,1) * clampf(0.25 + management * 0.015,0.25,0.6)
 	if kind == Industry.Module.YARD:
@@ -2989,7 +3184,7 @@ static func weapon_price(key: String, buying: bool = true, black: bool = false, 
 	if key.is_empty() or not Hulls.WEAPONS.has(key):
 		return 0
 	var weapon: Dictionary = Hulls.WEAPONS[key]
-	var market: Dictionary = ArmsMarket.data
+	var market: Dictionary = ContentRegistry.get_data("economy.arms_market", {})
 	var pricing: Dictionary = market.pricing
 	var labor := float(weapon.op * pricing.per_op + weapon.mount * pricing.per_mount_size) * 0.45
 	var mat_cost := 0.0
@@ -3010,7 +3205,7 @@ static func weapon_price(key: String, buying: bool = true, black: bool = false, 
 static func station_weapons(world, station: Dictionary, black: bool = false) -> Array:
 	if station.is_empty() or station.build > 0 or station.get("landing_only",false):
 		return []
-	var market: Dictionary = ArmsMarket.data
+	var market: Dictionary = ContentRegistry.get_data("economy.arms_market", {})
 	var catalog: Array = market.standard.duplicate()
 	var modules: Array = station.get("modules",[station.module])
 	var heavy: bool = black or station.get("capital_yard",false) or market.heavy_modules.any(func(id): return Industry.MODULE_ID[id] in modules)

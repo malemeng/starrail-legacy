@@ -103,7 +103,7 @@ static func advance(world, ship: Dictionary) -> void:
 		return
 	if contract.status == "working":
 		var site: Dictionary = world.ports.get(contract.site,{})
-		if site.is_empty() or site.build == 0:
+		if site.is_empty() or (int(site.get("build", 0)) == 0 and int(site.get("upgrade_days", 0)) == 0):
 			return_to_yard(world,ship)
 		elif ship.dock != site.id:
 			world.Economy.begin_trip(world,ship,site)

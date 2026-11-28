@@ -1,9 +1,12 @@
 extends RefCounted
 
-const Rules = preload("res://data/economy/industry.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const StationEquity = preload("res://scripts/economy/station_equity.gd")
 const Law = preload("res://scripts/campaign/securities_law.gd")
 const LIMIT := 2147483647
+
+static func _rules() -> Dictionary:
+	return ContentRegistry.get_data("economy.industry", {})
 
 static func listings(world) -> Array:
 	var result := []
@@ -37,7 +40,7 @@ static func post(world, scope: String, id: int, quantity: int, unit_price: int) 
 	var law: Dictionary = world.TradeLaw.jurisdiction(world,scope,id)
 	if law.flag>=0 and world.hostile(law.flag,world.active().flag):
 		return {"ok":false,"reason":"登记地禁止交战方挂牌。"}
-	var duration := int(Rules.data.equity_orders.listing_days)
+	var duration := int(_rules().equity_orders.listing_days)
 	var listing := {"id":world.uid(),"scope":scope,"asset":id,"name":asset.name,"seller":world.player,"unit_price":unit_price,
 		"quantity":quantity,"remaining":quantity,"sold":0,"proceeds":0,"last_buyer":0,"status":"open","opened":world.day,
 		"expires":world.day+duration,"law_flag":law.flag,"law_regime":law.regime,"law_code":law.code}
@@ -108,7 +111,7 @@ static func daily(world) -> void:
 	for listing: Dictionary in ledger.values():
 		if listing.status=="open":
 			asks.append(listing)
-		elif world.day>int(listing.expires)+int(Rules.data.equity_orders.listing_days):
+		elif world.day>int(listing.expires)+int(_rules().equity_orders.listing_days):
 			ledger.erase(listing.id)
 	asks.sort_custom(func(a,b):return a.unit_price<b.unit_price if a.unit_price!=b.unit_price else a.id<b.id)
 	for listing: Dictionary in asks:
@@ -133,7 +136,7 @@ static func valid(data: Dictionary) -> bool:
 			return false
 		if listing.get("status") not in ["open","cancelled","expired","void","filled"] or listing.unit_price<=0 or listing.unit_price>LIMIT or listing.quantity<=0 or listing.quantity>LIMIT or listing.remaining<0 or listing.remaining>listing.quantity or listing.sold!=listing.quantity-listing.remaining or listing.proceeds<listing.sold*listing.unit_price:
 			return false
-		if listing.opened<0 or listing.opened>data.day or listing.expires!=int(listing.opened)+int(Rules.data.equity_orders.listing_days) or (listing.remaining==0)!=(listing.status=="filled"):
+		if listing.opened<0 or listing.opened>data.day or listing.expires!=int(listing.opened)+int(_rules().equity_orders.listing_days) or (listing.remaining==0)!=(listing.status=="filled"):
 			return false
 		if listing.sold==0:
 			if listing.proceeds!=0 or listing.last_buyer!=0:

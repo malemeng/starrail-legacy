@@ -707,16 +707,17 @@ func draw_station(world, station: Dictionary, vessel: Dictionary, tactical: bool
 	var tint: Color = world.flag_color(station.flag)
 	var at := draw_station_hull(geom, tint, Color("a5abba") if station.build > 0 else Color.WHITE, tactical)
 	if not tactical and not station.has("assault") and station.build == 0 and centered_rect(geom.center,geom.span).intersects(Rect2(Vector2.ZERO,size)):
-		var signature := hash([station.modules,station.get("capital_yard",false),station.get("module_armaments",{})])
+		var signature := hash([station.get("station_model",""),station.get("level",1),station.modules,station.get("module_armaments",{})])
 		var cached: Dictionary = station_fits.get(station.id,{})
 		if cached.get("signature",-1) != signature:
 			cached = {"signature":signature,"rows":[]}
-			for i in station.modules.size()+1:
+			var count := mini(geom.parts.size(), world.StationArmament.node_count(station))
+			for i in count:
 				cached.rows.append({"kind":world.StationArmament.profile(station,i),"fit":world.StationArmament.fitting(station,i),"mount_offsets":world.StationArmament.mount_offsets(geom.parts[i]),"battle":{}})
 			if station_fits.size() >= 128:
 				station_fits.clear()
 			station_fits[station.id] = cached
-		for i in cached.rows.size():
+		for i in mini(cached.rows.size(), geom.parts.size()):
 			var part: Dictionary = geom.parts[i]
 			var idle: Dictionary = cached.rows[i]
 			idle.pos = Vector2(geom.center) + Vector2(part.center).rotated(geom.angle)

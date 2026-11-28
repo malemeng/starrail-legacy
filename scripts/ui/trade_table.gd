@@ -232,6 +232,8 @@ func quick_form() -> void:
 	var budget := amount_of(catalog.get("give" if quick_buy else "want",[]),"cash",0)
 	quick_max = world.Economy.lot_quote(site,quick_ware,mini(quick_max,available),quick_buy,world.active().origin,black,budget).x
 	game.hud.hint(contents,"首件 ¢%d　·　当前最多 %d 单位" % [world.Economy.price(site,quick_ware,quick_buy,world.active().origin,black),quick_max])
+	if not quick_buy and not black and quick_ware not in site.get("imports",[]):
+		game.title(contents,"非本地需求品，按转售压价（≤86%）收购，运往需求星系售价更高。",13,game.GOLD,true)
 	var controls = game.hbox(contents)
 	game.title(controls,"数量",15,game.DIM)
 	var qty = game.field(controls,str(quick_count),8)

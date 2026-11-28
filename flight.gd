@@ -325,11 +325,23 @@ func mine_field() -> void:
 	if moved <= 0:
 		game.say("货舱已满，请先腾出仓位。" if world.cargo_free(vessel) == 0 else ("矿带已采空。" if region.ore <= 0 else "本船没有采矿能力。"))
 		return
+	var fuel_cost := maxf(2.0, float(moved) * 0.25)
+	if float(vessel.fuel) < fuel_cost:
+		game.say("燃料不足，需至少 %.1f 单位燃料才能在矿带作业（当前 %.1f）。" % [fuel_cost, float(vessel.fuel)])
+		return
+	vessel.fuel = maxf(0.0, float(vessel.fuel) - fuel_cost)
 	region.ore -= moved
 	vessel.cargo[0] += moved
 	Economy.record_mining(world, vessel.system, moved)
+	world.tick(2)
 	world.combat_event("mine", vessel.pos, vessel.system)
-	game.say("采得 %d 单位矿石。" % moved)
+	var threshold := maxi(1, int(world.Crises.rules.mining.threshold))
+	var heat := int(region.get("mining_heat", 0))
+	var heat_pct := roundi(100.0 * float(heat) / float(threshold))
+	if heat_pct >= 75:
+		game.say("采得 %d 单位矿石（耗油 %.1f、耗时 2 天 · 矿带热度 %d%%【高危预警：连挖将招来失控机械/海盗】）。" % [moved, fuel_cost, heat_pct])
+	else:
+		game.say("采得 %d 单位矿石（耗油 %.1f、耗时 2 天 · 矿带热度 %d%%，连挖将招来失控机械/海盗）。" % [moved, fuel_cost, heat_pct])
 	game.update_header()
 
 func field_repair() -> bool:

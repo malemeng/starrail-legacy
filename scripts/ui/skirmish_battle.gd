@@ -90,6 +90,7 @@ func deploy_station(team: int) -> void:
 	var kinds: Array = stations[team].duplicate()
 	var site := {"id":id,"name":"蓝方空间站" if team==0 else "红方空间站","system":0,"flag":flag_for(team),
 		"pos":Vector2(-inward*world.arena_extent.x*0.60,0),"berth_heading":0.0 if team==0 else PI,
+		"station_model":Geometry.Catalog.default_model_for_module(int(kinds.front())),"level":clampi(kinds.size()+1,2,4),
 		"modules":kinds,"module":kinds.front(),"build":0,"expansion":0,"owner":0,"firm":0,
 		"assault":{"actor":-999,"ship":-999,"nodes":[],"disabled":[]}}
 	if lineup.is_empty():

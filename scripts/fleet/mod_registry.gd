@@ -1,8 +1,11 @@
 extends RefCounted
 
 const ROOT := "user://mods"
-const MountFamilies = preload("res://data/fleet/mount_families.json")
+const ContentRegistry = preload("res://scripts/core/content_registry.gd")
 const EventEngine = preload("res://scripts/campaign/event_engine.gd")
+
+static func mount_families() -> Dictionary:
+	return ContentRegistry.get_data("fleet.mount_families", {})
 const EVENT_EFFECTS := ["aid","risk","work","study","investigate"]
 const EVENT_HOOKS := ["dock","jump","monthly","battle","trade","succession"]
 const HULL_VALUES := ["hp","cargo","recipe","mine","salvage","power","speed","fuel","fuel_tank",
@@ -10,8 +13,8 @@ const HULL_VALUES := ["hp","cargo","recipe","mine","salvage","power","speed","fu
 const COMBAT_VALUES := ["armor","op","capacity","dissipation"]
 
 static func read_packs(models: Array, events: Array, weapons: Dictionary) -> void:
-	var folder := DirAccess.open(ROOT)
-	if folder == null:
+	var packs := ContentRegistry.legacy_fleet_packs()
+	if packs.is_empty():
 		return
 	var indexes: Dictionary = {}
 	var used_events: Dictionary = {}
@@ -19,18 +22,19 @@ static func read_packs(models: Array, events: Array, weapons: Dictionary) -> voi
 		indexes[models[i].id] = i
 	for event in EventEngine.authored():
 		used_events[event.id] = true
-	var names := folder.get_directories()
-	names.sort()
-	for folder_name in names:
-		var path := ROOT.path_join(folder_name).path_join("fleet.json")
-		if not FileAccess.file_exists(path):
+	for entry: Dictionary in packs:
+		var path := String(entry.get("path", ""))
+		var pid := String(entry.get("id", ""))
+		if path.is_empty() or not FileAccess.file_exists(path):
 			continue
 		var json := JSON.new()
 		if json.parse(FileAccess.get_file_as_string(path)) != OK or not json.data is Dictionary:
 			push_warning("无法读取扩展包 %s" % path)
+			ContentRegistry.report_legacy_pack_error(pid, "无法解析 fleet.json")
 			continue
 		if not add_pack(json.data, models, indexes, used_events, events, weapons):
 			push_warning("扩展包配置无效，已跳过 %s" % path)
+			ContentRegistry.report_legacy_pack_error(pid, "fleet.json 船体或事件配置校验失败")
 
 static func valid_id(value: Variant) -> bool:
 	return value is String and not value.is_empty() and value.length() <= 100 and str(value).replace(".", "_").replace("-", "_").is_valid_ascii_identifier()
@@ -87,6 +91,7 @@ static func add_pack(pack: Dictionary, models: Array, indexes: Dictionary, used_
 	for id in new_events:
 		used_events[id] = true
 		events.append(new_events[id])
+	ContentRegistry.register_active_mod(str(pack.id), str(pack.get("version", "0.0.0")))
 	return true
 
 static func apply_design(item: Dictionary, model: Dictionary, weapons: Dictionary) -> bool:
@@ -168,10 +173,11 @@ static func apply_mounts(model: Dictionary, patches: Array, weapons: Dictionary)
 				return false
 			mount.size = int(patch.size)
 		if patch.has("family"):
-			if not patch.family is String or not MountFamilies.data.has(patch.family):
+			var families := mount_families()
+			if not patch.family is String or not families.has(patch.family):
 				return false
 			mount.family = patch.family
-			mount.accepts = MountFamilies.data[mount.family].accepts
+			mount.accepts = families[mount.family].accepts
 			mount.builtin = mount.family == "builtin"
 		if patch.has("stock"):
 			if not patch.stock is String:
@@ -193,7 +199,8 @@ static func stock_fits(model: Dictionary, weapons: Dictionary) -> bool:
 				return false
 			continue
 		var weapon: Dictionary = weapons.get(id,{})
-		if weapon.is_empty() or weapon.mount > mount.size or weapon.family not in MountFamilies.data[mount.family].accepts:
+		var families := mount_families()
+		if weapon.is_empty() or weapon.mount > mount.size or weapon.family not in families[mount.family].accepts:
 			return false
 		cost += int(weapon.op)
 	return cost <= model.combat.op
