@@ -62,6 +62,13 @@ static func threatened_route(world, vessel: Dictionary, route: Array) -> bool:
 			return true
 	return false
 
+## Discount score for systems with recent merchant attacks so unarmed haulers favor safer routes.
+static func system_risk_factor(world, system: int) -> float:
+	var incident: Dictionary = world.campaign.get("trade_incidents", {}).get(system, {})
+	if not incident.is_empty() and world.day - int(incident.get("day", -9999)) <= INCIDENT_DAYS:
+		return 0.62
+	return 1.0
+
 static func report_attack(world, vessel: Dictionary, aggressor: Dictionary) -> void:
 	if not commercial(vessel) or aggressor.is_empty() or not world.enemy(vessel,aggressor):
 		return

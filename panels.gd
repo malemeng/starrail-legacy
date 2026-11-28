@@ -366,7 +366,9 @@ func port(body: Node) -> void:
 	if not trip.is_empty():
 		heading(body, "客运航程")
 		hint(body, "#%d %s · 前往%s" % [trip.ship, trip.model, trip.dest_name])
-		hint(body, "停靠%s" % trip.dock_name if trip.can_disembark else "航行中，到站后自动下船。")
+		hint(body, "停靠%s，等待下一段航程。" % trip.dock_name if trip.can_disembark else "航行中，到站后自动下船。")
+		if game.agent_bridge == null:
+			game.button(body, "继续航程", func(): game.set_speed(maxi(2, game.speed)))
 		if trip.can_disembark:
 			game.button(body,"在此港下船",func(): result(Economy.disembark_passenger(world,world.player),"已下船。"))
 		return
@@ -1281,7 +1283,7 @@ func assets(body: Node) -> void:
 		game.button(actions, "返回旗舰视角" if watching else "观察视角", func():
 			game.watch_ship_id = 0 if watching else ship_id
 			game.refresh())
-		game.button(actions, "登舰接管", func(): result(world.pilot(ship_id), "你已亲自驾驶这艘船。"), actor.loc != 0 and owned.dock == actor.loc)
+		game.button(actions, "登舰接管", func(): result(world.pilot(ship_id), "你已亲自驾驶这艘船。"), world.can_pilot(owned))
 		var expanded := selected_ship_id == ship_id
 		game.button(actions, "收起指挥" if expanded else "指挥 / 编队", func():
 			selected_ship_id = 0 if expanded else ship_id

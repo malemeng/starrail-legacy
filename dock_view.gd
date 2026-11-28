@@ -20,6 +20,7 @@ var model_id := 0
 var slot_index := 0
 var refit_ship_id := 0
 var last_bought_ship_id := 0
+var yard_tab := 0
 var black_weapons := false
 var topic := ""
 var station_id := 0
@@ -35,6 +36,7 @@ func reset() -> void:
 	slot_index = 0
 	refit_ship_id = 0
 	last_bought_ship_id = 0
+	yard_tab = 0
 	black_weapons = false
 	topic = ""
 	station_id = 0
@@ -210,6 +212,7 @@ func show_refit(flow: Control, station: Dictionary) -> void:
 		game.title(summary, system.description, 14, game.INK, true)
 	if not vessel.fit.wings.is_empty():
 		game.title(summary,"机库联队　"+" · ".join(vessel.fit.wings.map(func(id): return Hulls.wing_spec(id).name)),14,game.INK,true)
+	show_plugins(summary, station, vessel)
 	var tune_row = game.hbox(summary)
 	game.title(tune_row, "电容 %d/%d" % [vessel.fit.caps,Hulls.MODELS[vessel.kind].tuning_limit], 14, game.INK)
 	game.button(tune_row, "-", func(): game.hud.result(Economy.refit_tuning(world, station.id, -1, 0, vessel.id), "已卸除 1 点电容（退 ¢4）。"), vessel.fit.caps > 0)
@@ -245,7 +248,119 @@ func show_refit(flow: Control, station: Dictionary) -> void:
 			Economy.refit_group(world, station.id, slot_index, group % 3 + 1, vessel.id)
 			game.refresh())
 
+func show_plugins(flow: Control, station: Dictionary, vessel: Dictionary) -> void:
+	var plugins: Dictionary = vessel.get("plugins", {})
+	game.title(flow, "舰船插件　%d / %d" % [plugins.size(), Hulls.PLUGIN_SLOTS], 16, game.GOLD)
+	for key: String in Hulls.PLUGINS:
+		var plugin: Dictionary = Hulls.PLUGINS[key]
+		var damaged: bool = plugins.get(key, false)
+		var action := "repair" if damaged else ("remove" if plugins.has(key) else "install")
+		var price := Economy.plugin_price(vessel, action)
+		var caption := "卸下" if action == "remove" else (("修复" if damaged else "安装") + " ¢%d" % price)
+		game.title(flow, "%s　%s" % [plugin.name, ("受损 · " + plugin.fault) if damaged else plugin.effect], 14, game.GOLD if damaged else game.INK, true)
+		game.button(flow, caption, func():
+			game.hud.result(Economy.plug_in(game.world, station.id, vessel.id, key, action), "插件整备完成。", "资金、插件位或整备权限不足。"),
+			game.world.active().wallet >= price and (action != "install" or plugins.size() < Hulls.PLUGIN_SLOTS))
+
+func ship_market_card(parent: Control, kind: int, headline: String, detail: String, accent: Color) -> VBoxContainer:
+	var card := UIKit.card(parent, accent)
+	card.get_parent().custom_minimum_size.x = 174
+	Art.contained(card, Art.ship(kind), Vector2(138, 72))
+	game.title(card, headline, 16, game.INK, true)
+	game.title(card, detail, 13, game.DIM, true)
+	return card
+
 func show_hull(flow: Control, station: Dictionary) -> void:
+	var world = game.world
+	var tabs := HFlowContainer.new()
+	flow.add_child(tabs)
+	for index in 3:
+		var button: Button = game.button(tabs, ["新船", "二手船", "出售舰船"][index], func():
+			yard_tab = index
+			rendered = ""
+			game.refresh())
+		button.toggle_mode = true
+		button.button_pressed = yard_tab == index
+	var listings := HFlowContainer.new()
+	listings.add_theme_constant_override("h_separation", 10)
+	listings.add_theme_constant_override("v_separation", 10)
+	flow.add_child(listings)
+	match yard_tab:
+		0:
+			for kind in station.hulls.size():
+				if station.hulls[kind] <= 0 or not Hulls.model_limit(station, kind):
+					continue
+				var price: int = Economy.ship_quote(station, kind).price
+				var card := ship_market_card(listings, kind, world.HULLS[kind], "¢%d · 库存 %d" % [price, station.hulls[kind]], UIKit.CYAN)
+				game.button(card, "查看详情", func(): model_id = kind; game.refresh(), kind != model_id)
+			show_new_hull(flow, station)
+		1:
+			for item: Dictionary in Economy.used_ship_stock(world, station):
+				var kind := Economy.used_ship_kind(item)
+				if kind not in range(Hulls.MODELS.size()) or not Hulls.model_limit(station, kind):
+					continue
+				var years := maxf(0.0, (world.day - item.built_day) / 360.0)
+				var card := ship_market_card(listings, kind, world.HULLS[kind], "¢%d · 船龄 %.1f 年" % [item.price, years], UIKit.GOLD)
+				var new_price: int = Economy.ship_quote(station, kind).price
+				game.title(card, "船体 %d%% · 同型新造 ¢%d" % [roundi(Economy.used_hull_condition(item) * 100.0), new_price], 13, game.DIM, true)
+				var plugins := Economy.used_ship_plugins(item)
+				for key: String in plugins:
+					var plugin: Dictionary = Hulls.PLUGINS[key]
+					game.title(card, "%s · %s" % [plugin.name, "受损 " + plugin.fault if plugins[key] else plugin.effect], 13, game.GOLD if plugins[key] else game.INK, true)
+				var review: Button = game.button(card, "购买二手船", confirm_used_purchase.bind(station, item, kind, new_price))
+				review.name = "UsedListing%d" % item.id
+			if listings.get_child_count() == 0:
+				game.title(flow, "本站暂无可购买的二手船。", 15, game.DIM)
+		2:
+			for vessel: Dictionary in world.ships.values():
+				if vessel.owner != world.player or vessel.dock != station.id:
+					continue
+				var price := Economy.used_ship_sale_quote(world, vessel.id, station.id)
+				var detail := "回收价 ¢%d" % price if price > 0 else "当前不可出售"
+				var card := ship_market_card(listings, vessel.kind, "#%d %s" % [vessel.id, world.HULLS[vessel.kind]], detail, UIKit.GOLD)
+				game.button(card, "出售…", func(): confirm_ship_sale(station.id, vessel.id, price), price > 0)
+			game.title(flow, "可出售本站停靠的个人空载舰船。出售前需卸货、解除编队和船长指派。", 14, game.DIM, true)
+
+func confirm_used_purchase(station: Dictionary, item: Dictionary, kind: int, new_price: int) -> void:
+	var world = game.world
+	var price: int = item.price
+	var plugin_cost := Economy.used_plugin_repair_cost(kind, item)
+	var hull_cost := Economy.used_hull_repair_cost(kind, item)
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "购买二手舰船"
+	dialog.dialog_text = "%s\n成交价 ¢%d　同型新造 ¢%d\n船体整修约 ¢%d　插件修复 ¢%d\n购舰及整修合计约 ¢%d" % [world.HULLS[kind], price, new_price, hull_cost, plugin_cost, price + hull_cost + plugin_cost]
+	var parts_needed := ceili(hull_cost / 6.0)
+	if Economy.Industry.available(station, Economy.Industry.Ware.HULL_PARTS) < parts_needed:
+		dialog.dialog_text += "\n本站维修件库存不足，船体需要分次修复。"
+	dialog.ok_button_text = "确认购买"
+	game.add_child(dialog)
+	dialog.get_ok_button().disabled = world.active().wallet < price
+	dialog.confirmed.connect(func():
+		dialog.hide()
+		var bought := Economy.buy_used_ship(world, world.player, station.id, item.id, price)
+		if bought != 0:
+			last_bought_ship_id = bought
+			refit_ship_id = bought
+			open_section("refit")
+		game.hud.result(bought != 0, "二手船 #%d 已登记。" % bought, "库存、资金或泊位条件已变化。")
+		dialog.queue_free())
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered()
+
+func confirm_ship_sale(port_id: int, ship_id: int, price: int) -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "确认出售舰船"
+	dialog.dialog_text = "将舰船 #%d 出售给本站船坞，入账 ¢%d。" % [ship_id, price]
+	game.add_child(dialog)
+	dialog.confirmed.connect(func():
+		dialog.hide()
+		var paid := Economy.sell_used_ship_to_yard(game.world, ship_id, port_id, price)
+		game.hud.result(paid > 0, "已出售舰船，入账 ¢%d。" % paid, "出售条件已变化。")
+		dialog.queue_free())
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered()
+
+func show_new_hull(flow: Control, station: Dictionary) -> void:
 	var world = game.world
 	var model: Dictionary = Hulls.MODELS[model_id]
 	var combat: Dictionary = Hulls.COMBAT[model_id]
@@ -452,7 +567,9 @@ func sidebar(body: Node, station: Dictionary) -> void:
 							var index := clampi(pick.selected, 0, dest_ids.size() - 1)
 							var d_id := dest_ids[index]
 							var res := Economy.board_passenger(world, world.player, liner.id, d_id, fares[index])
-							game.hud.result(bool(res.get("ok", false)), "已购票登船，时间推进后随客船前往 %s。" % world.ports[d_id].name, String(res.get("reason", ""))), "primary", pax_n < cap, "本班客船已满员")
+							if res.get("ok", false) and game.speed == 0 and game.agent_bridge == null:
+								game.set_speed(2)
+							game.hud.result(bool(res.get("ok", false)), "已购票登船，班船将按排班前往 %s。" % world.ports[d_id].name, String(res.get("reason", ""))), "primary", pax_n < cap, "本班客船已满员")
 	match mode:
 		"market":
 			game.hud.market(body, station)

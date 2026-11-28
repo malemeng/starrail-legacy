@@ -31,6 +31,9 @@ class Exhibition extends World:
 		vessel.pos = pos
 		vessel.battle.motion = velocity
 
+	func combat_ship_loss(ship_id: int, killer: int) -> void:
+		destruction(ship_id, killer)
+
 	func destruction(ship_id: int, _killer: int = 0) -> void:
 		if ships.has(ship_id):
 			var vessel: Dictionary = ships[ship_id]
@@ -236,21 +239,28 @@ func _physics_process(delta: float) -> void:
 	remains.advance(delta)
 	deploy_reserves()
 	var starts := Flight.HullContacts.capture(world,0)
+	flight.fleet_context = Flight.ShipAI.build_fleet_context(world, 0, Battle)
+	var arena_reach := maxf(world.arena_extent.x, world.arena_extent.y) * 2.4
 	for ship: Dictionary in world.ships.values():
 		if not world.ships.has(ship.id): continue
-		var foe := {}
-		var nearest := INF
-		for candidate: Dictionary in world.ships.values():
-			if ship.flag == candidate.flag: continue
-			var gap := Vector2(ship.pos).distance_squared_to(candidate.pos)
-			if gap < nearest:
-				nearest = gap
-				foe = candidate
 		Battle.tick(ship,delta,world)
+		var foe := {}
+		var chosen_id := flight.ai_target(ship, arena_reach)
+		if chosen_id != 0 and world.ships.has(chosen_id):
+			foe = world.ships[chosen_id]
+		else:
+			var nearest := INF
+			for candidate: Dictionary in world.ships.values():
+				if ship.flag == candidate.flag: continue
+				var gap := Vector2(ship.pos).distance_squared_to(candidate.pos)
+				if gap < nearest:
+					nearest = gap
+					foe = candidate
 		fight(ship,foe,delta)
 		# A ship system can blink or apply an impulse after the regular maneuver.
 		if not ship.has("defense_port"):
 			world.confine(ship)
+	flight.fleet_context = {}
 	Flight.HullContacts.resolve(world,0,starts,world.arena_extent)
 	Battle.project(world,0,delta)
 	fields.begin(world.ships.size(),delta)

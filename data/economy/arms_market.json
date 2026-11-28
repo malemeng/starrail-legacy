@@ -1,6 +1,6 @@
 {
-  "standard": ["pulse", "rail", "howitzer", "missile", "pd"],
-  "heavy": ["lance"],
+  "standard": ["pulse", "rail", "howitzer", "missile", "pd", "pulse_08"],
+  "heavy": ["lance", "lance_04"],
   "heavy_modules": ["yard", "defense"],
   "light_mount_limit": 2,
   "refresh_days": 30,

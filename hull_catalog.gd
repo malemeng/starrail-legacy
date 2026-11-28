@@ -251,7 +251,9 @@ static func weapon_metrics(key: String) -> Dictionary:
 	var rate := 1.0 / maxf(float(weapon.get("cool",1.0)),0.01)
 	# Combat spends one round per trigger and splits one volley's damage across its projectiles.
 	var sustained_rate := minf(rate,weapon.ammo_per_sec) if int(weapon.get("ammo",0)) > 0 else rate
-	return {"volley":damage, "dps":damage*rate, "sustained_dps":damage*sustained_rate,
+	var type := int(weapon.get("type",2))
+	return {"damage_type":DAMAGE_NAMES[type], "shield_mult":SHIELD_MULT[type], "armor_mult":ARMOR_MULT[type] * (0.5 if weapon.get("beam",false) else 1.0),
+		"volley":damage, "dps":damage*rate, "sustained_dps":damage*sustained_rate,
 		"flux_per_damage":float(weapon.get("flux",0.0))/damage if damage > 0.0 else 0.0,
 		"range":float(weapon.get("range",0.0)), "op":int(weapon.get("op",0))}
 
@@ -294,11 +296,30 @@ static func battle_state(kind: int) -> Dictionary:
 	return {"soft_flux":0.0,"hard_flux":0.0,"armor":COMBAT[kind].armor,"shield":false,"vent":false,"overload":0.0,
 		"group":1,"cooldowns":cool,"system_cd":0.0,"system_time":0.0,"order":0,"focus":0,"retired":false,"ai":"巡航","motion":Vector2.ZERO}
 
+const PLUGINS := {
+	"buffer": {"name":"幅能缓冲器", "effect":"幅能上限 +15%", "fault":"幅能上限 −15%", "bonus":0.15, "loss":0.15},
+	"cooling": {"name":"循环冷却组", "effect":"散热 +20%", "fault":"散热 −20%", "bonus":0.20, "loss":0.20},
+	"drive": {"name":"推力调节器", "effect":"战斗航速 +12%", "fault":"战斗航速 −18%", "bonus":0.12, "loss":0.18},
+}
+const PLUGIN_SLOTS := 2
+
+static func damage_plugin(plugins: Dictionary, seed: int) -> void:
+	var keys: Array = PLUGINS.keys() if plugins.size() < PLUGIN_SLOTS else plugins.keys()
+	keys = keys.filter(func(key): return not plugins.get(key, false))
+	if not keys.is_empty():
+		plugins[keys[posmod(seed, keys.size())]] = true
+
+static func plugin_factor(vessel: Dictionary, key: String) -> float:
+	var plugins: Dictionary = vessel.get("plugins", {})
+	if not plugins.has(key):
+		return 1.0
+	return 1.0 - PLUGINS[key].loss if plugins[key] else 1.0 + PLUGINS[key].bonus
+
 static func capacity(vessel: Dictionary) -> float:
-	return COMBAT[vessel.kind].capacity + vessel.fit.caps * 5.0
+	return (COMBAT[vessel.kind].capacity + vessel.fit.caps * 5.0) * plugin_factor(vessel,"buffer")
 
 static func dissipation(vessel: Dictionary) -> float:
-	return COMBAT[vessel.kind].dissipation + vessel.fit.vents * 1.35
+	return (COMBAT[vessel.kind].dissipation + vessel.fit.vents * 1.35) * plugin_factor(vessel,"cooling")
 
 static func crew_limits(kind: int) -> Vector2i:
 	var model: Dictionary = MODELS[kind]

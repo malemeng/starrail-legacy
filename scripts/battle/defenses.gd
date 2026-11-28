@@ -10,7 +10,7 @@ static var station_shapes: Dictionary = {}
 
 static func body_geometry(vessel: Dictionary) -> Dictionary:
 	if not vessel.has("module_size"):
-		return geometry(vessel.kind)
+		return geometry(int(vessel.get("kind", 0)))
 	var size: Vector2 = vessel.module_size
 	var key := Vector3(size.x,size.y,float(vessel.get("module_art",-2)))
 	if not station_shapes.has(key):

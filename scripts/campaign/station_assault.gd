@@ -108,7 +108,7 @@ static func fire(world, gun: Dictionary, lead: Dictionary, delta: float) -> void
 	gun.locked = nearest < reach*reach
 	gun.battle.target_id = int(target.id) if gun.locked else 0
 	gun.battle.ai = "站防交战" if gun.locked else "站防警戒"
-	Battle.shield(gun,gun.locked,target.pos)
+	Battle.shield(gun,gun.locked,target.get("pos",Vector2.INF))
 	if gun.locked:
 		Battle.train(gun,target.pos,delta)
 		Battle.auto_fire(world,gun,target)

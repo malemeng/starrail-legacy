@@ -266,11 +266,18 @@ static func ai_use(vessel: Dictionary,foe: Dictionary,distance: float,imminent: 
 	var p := profile(vessel)
 	var s: Dictionary = vessel.battle
 	var foe_phased: bool = foe.battle.get("phase_active", false) or (foe.battle.system_time > 0.0 and foe.battle.get("active_profile", INACTIVE).get("effect", "") == "blink")
+	var foe_vulnerable: bool = not foe_phased and (foe.battle.get("overload", 0.0) > 0.0 or foe.battle.get("vent", false) or not foe.battle.get("shield", false))
+	var flux_frac: float = (float(s.get("soft_flux", 0.0)) + float(s.get("hard_flux", 0.0))) / maxf(1.0, Hulls.capacity(vessel))
 	match p.effect:
 		"none": return false
-		"flare","flak","fortress","damper","screen": return imminent
+		"flare","flak","screen": return imminent
+		"fortress","damper": return imminent or (flux_frac > 0.62 and distance < 260.0)
 		"extract": return imminent or vessel.hp < Hulls.MODELS[vessel.kind].hp*.65
-		"thrust","blink","impulse": return (approaching and distance>155) or imminent or (s.get("ai", "") == "降盾散热" and distance < 190.0)
+		"thrust","blink","impulse":
+			var retreating: bool = s.get("ai", "") == "降盾散热" or (s.get("ai", "") == "脱离交战" and imminent)
+			if retreating:
+				return distance < 210.0 or imminent
+			return imminent or (approaching and distance > 155.0) or (foe_vulnerable and distance > 130.0 and distance < 420.0)
 		"entropy","overload": return not foe_phased and distance<=p.reach and foe.battle.overload<=0
 		"recall":
 			for wing in s.fighter_wings:
@@ -278,6 +285,9 @@ static func ai_use(vessel: Dictionary,foe: Dictionary,distance: float,imminent: 
 			return false
 		"target_feed","reserve": return not s.fighter_wings.is_empty() and distance<450
 		"rack_reset","forge":
+			var foe_flux := (float(foe.battle.get("soft_flux", 0.0)) + float(foe.battle.get("hard_flux", 0.0))) / maxf(1.0, Hulls.capacity(foe))
+			if foe.battle.get("shield", false) and foe_flux < 0.45 and not foe_vulnerable:
+				return false
 			for i in vessel.fit.weapons.size():
 				var gun: Dictionary=Hulls.WEAPONS.get(vessel.fit.weapons[i],{})
 				if gun.get("missile",false) and (s.cooldowns[i]>.4 if p.effect=="rack_reset" else gun.get("ammo",0)>0 and s.magazines[i]<gun.ammo*.6): return true

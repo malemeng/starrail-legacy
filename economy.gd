@@ -1961,6 +1961,9 @@ static func trade_plan(world, vessel: Dictionary) -> Dictionary:
 				elif ware == Industry.Ware.ENERGY and (Industry.Module.HABITAT in dest.modules or Industry.Module.CHEMICAL in dest.modules) and Industry.available(dest, Industry.Ware.ENERGY) < 20:
 					urgency *= 2.2
 				var score := freight_score(net,pickup.days,delivery.days) * depth_factor * urgency
+				if fee == 0:
+					score *= MerchantSecurity.system_risk_factor(world, dest.system)
+				score /= (1.0 + 0.12 * float(dest.get("inbound", {}).size()))
 				highest = maxf(highest, score)
 				candidates.append({"source":source.id,"target":dest.id,"ware":ware,"phase":0,"quantity":lot.x,"score":score,"relief_port":dest.id if fee > 0 else 0})
 	if candidates.is_empty():
@@ -2008,16 +2011,27 @@ static func mining_plan(world, vessel: Dictionary, home: Dictionary = {}) -> Dic
 		if (not home.is_empty() or Industry.Module.REFINERY in port.modules) and port.build == 0 and coverage.has(port.system) and not forbidden(vessel,port) and allowed(world,vessel,port) and Industry.space(port,Industry.Ware.ORE) > 0:
 			buyers.append(port)
 	var fields := {}
+	var claimed_ore := {}
+	for other_ship: Dictionary in world.ships.values():
+		if other_ship.id == vessel.id or other_ship.get("disabled", false):
+			continue
+		var ojob: Dictionary = other_ship.get("job", {})
+		if ojob.get("kind", "") in ["采矿", "站属采矿"] and int(ojob.get("phase", 0)) == 0 and ojob.has("source"):
+			var src_port: Dictionary = world.ports.get(int(ojob.source), {})
+			if not src_port.is_empty():
+				var expected := mini(world.cargo_free(other_ship), int(ojob.get("quantity", world.cargo_free(other_ship))))
+				claimed_ore[src_port.system] = int(claimed_ore.get(src_port.system, 0)) + maxi(0, expected)
 	for source: Dictionary in world.ports.values():
 		var region: Dictionary = world.systems[source.system]
-		if fields.has(source.system) or not coverage.has(source.system) or source.build > 0 or region.ore <= 0 or forbidden(vessel,source) or not allowed(world,vessel,source):
+		var remaining_ore := maxi(0, int(region.ore) - int(claimed_ore.get(source.system, 0)))
+		if fields.has(source.system) or not coverage.has(source.system) or source.build > 0 or remaining_ore <= 0 or forbidden(vessel,source) or not allowed(world,vessel,source):
 			continue
 		fields[source.system] = true
 		var pickup := trip_plan(world,vessel,vessel.system,vessel.pos,vessel.layer,{"system":source.system,"pos":region.field},0,false,coverage)
 		if pickup.is_empty():
 			continue
 		for dest: Dictionary in buyers:
-			var qty := mini(hold,mini(region.ore,Industry.space(dest,Industry.Ware.ORE)))
+			var qty := mini(hold,mini(remaining_ore,Industry.space(dest,Industry.Ware.ORE)))
 			var budget: int = 2147483647 if not home.is_empty() else world.Treasury.available(dest)
 			var sale := lot_quote(dest,Industry.Ware.ORE,qty,false,-1,false,budget)
 			if sale.x <= 0:
@@ -2026,7 +2040,7 @@ static func mining_plan(world, vessel: Dictionary, home: Dictionary = {}) -> Dic
 			var delivery := trip_plan(world,vessel,source.system,region.field,false,dest,pickup.days+work_days,false,coverage)
 			if delivery.is_empty() or freight_budget(world,vessel,pickup.fuel+delivery.fuel,0,{},funds) < 0:
 				continue
-			var score := freight_score(sale.y-ceili(pickup.fuel+delivery.fuel),pickup.days,delivery.days+work_days)
+			var score := freight_score(sale.y-ceili(pickup.fuel+delivery.fuel),pickup.days,delivery.days+work_days) * MerchantSecurity.system_risk_factor(world, source.system)
 			if score > highest:
 				highest = score
 				best = {"source":source.id,"target":dest.id,"ware":Industry.Ware.ORE,"phase":0,"quantity":sale.x}
@@ -2455,7 +2469,7 @@ static func supply_commander(world, vessel: Dictionary, days: float = 6.0) -> vo
 				return
 
 static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void:
-	if vessel.captain in [0,world.player] or vessel.locked or not vessel.travel.is_empty():
+	if vessel.get("disabled", false) or vessel.captain in [0,world.player] or vessel.locked or not vessel.travel.is_empty():
 		return
 	if vessel.has("construction_contract"):
 		world.ConstructionContract.advance(world,vessel)
@@ -2463,7 +2477,7 @@ static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void
 	if (vessel.owner != 0 or vessel.has("firm")) and vessel.dock != 0 and world.ports.has(vessel.dock):
 		var depot: Dictionary = world.ports[vessel.dock]
 		if depot.build == 0 and allowed(world, vessel, depot) and not forbidden(vessel, depot):
-			if vessel.fuel < 50.0 and not OperatingArea.automatic(vessel):
+			if vessel.fuel < 50.0 and (not OperatingArea.automatic(vessel) or (not vessel.job.has("source") and Industry.available(depot, Industry.Ware.FUEL) > 0)):
 				refuel_trader(world,vessel,depot)
 			var max_hp: float = float(world.HULL_HP[vessel.kind])
 			var parts := Industry.available(depot, Industry.Ware.HULL_PARTS)
@@ -2542,6 +2556,45 @@ static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void
 	if automatic and not job.has("source"):
 		OperatingArea.apply_next(vessel)
 	if not job.has("source") and automatic and world.day >= job.get("retry_day",0):
+		# Clear leftover cargo from interrupted/partial deliveries before picking a fresh order.
+		var stuck_ware := -1
+		var stuck_qty := 0
+		for w in vessel.cargo.size():
+			if int(vessel.cargo[w]) > stuck_qty:
+				stuck_qty = int(vessel.cargo[w])
+				stuck_ware = w
+		if stuck_ware >= 0 and stuck_qty > 0:
+			var origin_port: Dictionary = world.ports.get(vessel.dock, operating_port(world, vessel))
+			var tmp_source_id: int = int(origin_port.get("id", 0))
+			if tmp_source_id == 0:
+				for p_id in world.ports:
+					tmp_source_id = p_id
+					break
+			job.source = tmp_source_id
+			job.target = 0
+			job.ware = stuck_ware
+			job.phase = 1
+			if divert_cargo(world, vessel, world.ports.get(tmp_source_id, {}), stuck_ware):
+				return
+			job.erase("source")
+			job.erase("target")
+			job.phase = 0
+		# Heavily damaged idle hauler in space seeks a safe port with hull parts for repair first.
+		var max_hp_check := float(world.HULL_HP[vessel.kind])
+		if (vessel.owner != 0 or vessel.has("firm")) and vessel.dock == 0 and vessel.hp < max_hp_check * 0.55:
+			var coverage := OperatingArea.coverage(world, vessel)
+			var best_repair := {}
+			var best_days := 99999
+			for port: Dictionary in world.ports.values():
+				if port.build == 0 and coverage.has(port.system) and not forbidden(vessel, port) and allowed(world, vessel, port) and Industry.available(port, Industry.Ware.HULL_PARTS) > 0:
+					var leg := trip_plan(world, vessel, vessel.system, vessel.pos, vessel.layer, port, 0, false, coverage)
+					if not leg.is_empty() and int(leg.days) < best_days and freight_budget(world, vessel, leg.fuel, 0, {}, account_balance(world, vessel)) >= 0:
+						best_days = int(leg.days)
+						best_repair = port
+			if not best_repair.is_empty():
+				begin_trip(world, vessel, best_repair)
+				if not vessel.travel.is_empty():
+					return
 		var planned := {}
 		if is_station_duty:
 			var home_st: Dictionary = world.ports.get(job.get("home_port", 0), {})
@@ -2906,7 +2959,8 @@ static func advance(world) -> void:
 	for station in world.ports.values():
 		produce(world, station)
 	for vessel in world.ships.values():
-		step_ship(world, vessel,0.0)
+		if vessel.job.get("kind", "") != "客运":
+			step_ship(world, vessel,0.0)
 		Diagnostics.sample(world,vessel)
 	if world.day % 30 == 0:
 		for index in range(world.core_count):
@@ -2917,6 +2971,11 @@ static func advance(world) -> void:
 
 static func passenger_capacity(vessel: Dictionary) -> int:
 	return clampi(6 + int(Hulls.MODELS[vessel.kind].size) * 4, 6, 18)
+
+static func advance_passenger_services(world) -> void:
+	for vessel: Dictionary in world.ships.values():
+		if vessel.job.get("kind", "") == "客运":
+			step_ship(world, vessel, 0.0)
 
 static func ticket_price(world, origin_id: int, dest_id: int) -> int:
 	var p1: Dictionary = world.ports.get(origin_id, {})
@@ -3143,38 +3202,106 @@ static func step_passenger_ship(world, vessel: Dictionary) -> void:
 		begin_trip(world, vessel, next_port)
 
 ## Used ship market: depreciated trade-in & purchase with preserved service history.
-static func used_hull_price(world, station: Dictionary, kind: int, built_day: int) -> int:
+static func used_hull_price(world, station: Dictionary, kind: int, built_day: int, condition: float = 1.0) -> int:
 	var base := int(ship_quote(station, kind).price)
 	var age_years := maxf(0.0, float(world.day - built_day) / 360.0)
 	var dep := clampf(0.68 - age_years * 0.04, 0.42, 0.68)
-	return maxi(60, roundi(float(base) * dep))
+	return maxi(60, roundi(float(base) * dep * lerpf(0.55, 1.0, clampf(condition, 0.0, 1.0))))
 
-static func sell_used_ship_to_yard(world, ship_id: int, port_id: int) -> int:
+static func used_ship_kind(item: Dictionary) -> int:
+	return Hulls.kind_for_id(item.hull_id) if item.has("hull_id") else int(item.get("kind", -1))
+
+static func used_ship_plugins(item: Dictionary) -> Dictionary:
+	if item.has("plugins"):
+		return item.plugins.duplicate()
+	var keys := Hulls.PLUGINS.keys()
+	return {keys[posmod(int(item.get("id", 0)), keys.size())]: true}
+
+static func used_hull_condition(item: Dictionary) -> float:
+	return clampf(float(item.get("hull_condition", 1.0)), 0.01, 1.0)
+
+static func used_plugin_repair_cost(kind: int, item: Dictionary) -> int:
+	return used_ship_plugins(item).values().count(true) * plugin_price({"kind":kind}, "repair")
+
+static func used_hull_repair_cost(kind: int, item: Dictionary) -> int:
+	var maximum: float = Hulls.MODELS[kind].hp
+	var delivered_hp := maxf(1.0, maximum * used_hull_condition(item))
+	return ceili((maximum - delivered_hp) / 3.0)
+
+static func used_ship_stock(world, station: Dictionary) -> Array:
+	var listings: Array = station.get_or_add("used_hulls", [])
+	var cycle: int = floori(world.day / 30.0)
+	if station.get("used_cycle", -1) == cycle:
+		return listings
+	station.used_cycle = cycle
+	var available := []
+	for kind in Hulls.MODELS.size():
+		if Hulls.MODELS[kind].market and Hulls.model_limit(station, kind):
+			available.append(kind)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([world.settings.get("seed", ""), station.id, cycle])
+	for i in range(listings.size() - 1, -1, -1):
+		if listings[i].get("dealer", false):
+			listings.remove_at(i)
+	for i in mini(3, available.size()):
+		var kind: int = available.pop_at(rng.randi_range(0, available.size() - 1))
+		var built: int = world.day - rng.randi_range(180, 1440)
+		var condition := rng.randi_range(58, 98) / 100.0
+		var entry := {"id": world.uid(), "hull_id": Hulls.hull_id(kind), "built_day": built, "dealer": true,
+			"price": used_hull_price(world, station, kind, built, condition), "hull_condition": condition}
+		entry.plugins = used_ship_plugins(entry)
+		listings.append(entry)
+	return listings
+
+static func used_ship_sale_quote(world, ship_id: int, port_id: int) -> int:
 	var vessel: Dictionary = world.ships.get(ship_id, {})
 	var station: Dictionary = world.ports.get(port_id, {})
-	if vessel.is_empty() or station.is_empty() or int(station.build) != 0 or int(vessel.dock) != port_id:
+	if vessel.is_empty() or station.is_empty() or station.build != 0 or station.get("landing_only", false) or vessel.dock != port_id or not Hulls.model_limit(station, vessel.kind):
 		return 0
-	if int(vessel.owner) <= 0 or not world.people.has(int(vessel.owner)) or int(vessel.captain) != 0:
+	var owner: Dictionary = world.people.get(vessel.owner, {})
+	if owner.is_empty() or not owner.alive or owner.loc != port_id or vessel.captain != 0 or owner.ship == ship_id or vessel.has("charter") or vessel.has("firm") or not allowed(world, owner, station):
 		return 0
-	var quote := used_hull_price(world, station, int(vessel.kind), int(vessel.get("built_day", 0)))
-	if world.Treasury.available(station) < quote or not world.Treasury.post(world, station, -quote, "二手船回收", true):
+	if vessel.get("passengers", []).size() > 0 or vessel.cargo.any(func(amount): return amount > 0) or not vessel.get("order_queue", []).is_empty() or vessel.has("commander_id") or vessel.has("construction_contract"):
+		return 0
+	if world.ships.values().any(func(other): return other.get("commander_id", 0) == ship_id):
+		return 0
+	var condition: float = vessel.hp / Hulls.MODELS[vessel.kind].hp
+	var quote := used_hull_price(world, station, vessel.kind, vessel.get("built_day", 0), condition)
+	return quote if world.Treasury.available(station) >= quote else 0
+
+static func sell_used_ship_to_yard(world, ship_id: int, port_id: int, expected_price: int = -1) -> int:
+	var quote := used_ship_sale_quote(world, ship_id, port_id)
+	if quote == 0 or (expected_price >= 0 and expected_price != quote):
+		return 0
+	var vessel: Dictionary = world.ships[ship_id]
+	var station: Dictionary = world.ports[port_id]
+	if not world.Treasury.post(world, station, -quote, "二手船回收", true):
 		return 0
 	var owner_id := int(vessel.owner)
 	world.credit(owner_id, quote)
 	var hist: Array = vessel.get("history", []).duplicate()
 	hist.append("%d年 于 %s 折价挂牌二手船" % [2400 + world.day / 360, station.name])
 	var used_list: Array = station.get_or_add("used_hulls", [])
-	used_list.append({"id": world.uid(), "kind": int(vessel.kind), "built_day": int(vessel.get("built_day", 0)),
-		"price": roundi(float(quote) * 1.15), "history": hist.slice(maxi(0, hist.size() - 8))})
-	if used_list.size() > 6:
-		used_list.pop_front()
+	var listing := {"id": world.uid(), "hull_id": Hulls.hull_id(vessel.kind), "built_day": int(vessel.get("built_day", 0)),
+		"price": roundi(float(quote) * 1.15), "history": hist.slice(maxi(0, hist.size() - 8)),
+		"hull_condition": vessel.hp / Hulls.MODELS[vessel.kind].hp, "fitting": world.Ship.encode(vessel).fit}
+	var plugins: Dictionary = vessel.get("plugins", {}).duplicate()
+	if not plugins.values().has(true):
+		Hulls.damage_plugin(plugins, ship_id)
+	listing.plugins = plugins
+	used_list.append(listing)
+	world.DiplomaticTrade.release_for(world, 0, ship_id)
+	release_reservation(world, vessel)
 	world.ships.erase(ship_id)
 	return quote
 
-static func buy_used_ship(world, buyer_id: int, port_id: int, listing_id: int) -> int:
+static func buy_used_ship(world, buyer_id: int, port_id: int, listing_id: int, expected_price: int = -1) -> int:
 	var buyer: Dictionary = world.people.get(buyer_id, {})
 	var station: Dictionary = world.ports.get(port_id, {})
-	if buyer.is_empty() or not buyer.alive or station.is_empty() or int(station.build) != 0:
+	if buyer.is_empty() or not buyer.alive or station.is_empty() or station.build != 0 or station.get("landing_only", false) or buyer.loc != port_id or not allowed(world, buyer, station):
+		return 0
+	var current: Dictionary = world.ships.get(buyer.ship, {})
+	if buyer.ship != 0 and (current.get("dock", 0) != port_id or current.layer):
 		return 0
 	var used_list: Array = station.get("used_hulls", [])
 	var idx := -1
@@ -3185,15 +3312,59 @@ static func buy_used_ship(world, buyer_id: int, port_id: int, listing_id: int) -
 	if idx < 0:
 		return 0
 	var item: Dictionary = used_list[idx]
+	var kind := used_ship_kind(item)
 	var cost := int(item.get("price", 0))
-	if cost <= 0 or int(buyer.wallet) < cost:
+	if kind < 0 or kind >= Hulls.MODELS.size() or not Hulls.model_limit(station, kind) or cost <= 0 or buyer.wallet < cost or (expected_price >= 0 and expected_price != cost):
 		return 0
 	world.credit(buyer_id, -cost)
 	world.Treasury.post(world, station, cost, "二手船售出", false)
-	var sid: int = world.ship(int(item.kind), buyer_id, 0, int(buyer.flag), int(station.system), station.pos, port_id)
-	world.ships[sid].built_day = int(item.get("built_day", world.day))
+	var sid: int = world.ship(kind, buyer_id, 0, int(buyer.flag), int(station.system), station.pos, port_id)
+	var vessel: Dictionary = world.ships[sid]
+	if item.has("fitting"):
+		var record: Dictionary = world.Ship.encode(vessel)
+		record.fit = item.fitting
+		var restored: Dictionary = world.Ship.decode(record, world.WARES.size())
+		if not restored.is_empty():
+			vessel.fit = restored.fit
+	vessel.plugins = used_ship_plugins(item)
+	vessel.hp = maxf(1.0, Hulls.MODELS[kind].hp * used_hull_condition(item))
+	vessel.built_day = int(item.get("built_day", world.day))
 	var hist: Array = item.get("history", []).duplicate()
 	hist.append("%d年 由 %s 购入再服役" % [2400 + world.day / 360, buyer.name])
-	world.ships[sid].history = hist
+	vessel.history = hist
 	used_list.remove_at(idx)
 	return sid
+
+static func plug_in(world, port_id: int, ship_id: int, key: String, action: String) -> bool:
+	var vessel: Dictionary = world.ships.get(ship_id, {})
+	var station: Dictionary = world.ports.get(port_id, {})
+	if vessel.is_empty() or station.is_empty() or station.build != 0 or station.get("landing_only", false) or vessel.dock != port_id or world.active().loc != port_id or not world.can_operate(vessel) or not allowed(world, vessel, station) or not Hulls.PLUGINS.has(key):
+		return false
+	var plugins: Dictionary = vessel.get("plugins", {})
+	var cost := plugin_price(vessel, action)
+	if world.active().wallet < cost:
+		return false
+	match action:
+		"install":
+			if plugins.has(key) or plugins.size() >= Hulls.PLUGIN_SLOTS:
+				return false
+			plugins[key] = false
+		"repair":
+			if not plugins.get(key, false):
+				return false
+			plugins[key] = false
+		"remove":
+			if not plugins.has(key) or plugins[key]:
+				return false
+			plugins.erase(key)
+		_:
+			return false
+	vessel.plugins = plugins
+	if cost > 0:
+		world.credit(world.player, -cost, vessel, "舰船插件")
+		world.Treasury.post(world, station, cost, "舰船插件")
+	return true
+
+static func plugin_price(vessel: Dictionary, action: String) -> int:
+	var scale: int = Hulls.MODELS[vessel.kind].size + 1
+	return (70 if action == "repair" else (45 if action == "install" else 0)) * scale

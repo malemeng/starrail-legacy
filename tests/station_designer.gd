@@ -88,6 +88,8 @@ func run() -> void:
 		editor.commit.pressed.emit()
 		check(not editor.visible and station.design_cells[4] == Vector2i(1,-1),"saving commits the chosen cell to the actual orbital station")
 	await process_frame
+	world.credit(world.player, int(Economy.Industry.CONSTRUCTION.expansion.credits))
+	wallet = world.active().wallet
 	editor = open_from(game.body,"设计扩建",game)
 	if check(editor != null,"open the asset expansion plan before paying"):
 		var before: int = station.modules.size()

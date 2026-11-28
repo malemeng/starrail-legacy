@@ -80,6 +80,12 @@ func update_module() -> void:
 
 func update_slot() -> void:
 	var info := Armament.inspect(game.world,site,module.selected,slot.selected)
+	if info.mounts.is_empty() or slot.selected < 0 or slot.selected >= info.mounts.size():
+		current = ""
+		offers = []
+		weapon.clear()
+		update_quote()
+		return
 	current = info.mounts[slot.selected].weapon
 	offers = info.get("offers",[])
 	if current != "" and current not in offers:

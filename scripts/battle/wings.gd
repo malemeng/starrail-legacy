@@ -27,6 +27,29 @@ static func threat(world, observer: Dictionary, from: Vector2, radius: float, ac
 			found = candidate
 	return found
 
+## Air-superiority target search: prioritizes enemy bombers over fighters within radius.
+static func air_superiority_target(world, carrier: Dictionary, wing: Dictionary, radius: float, active_carriers: Variant = null) -> Dictionary:
+	var found := {}
+	var best_score := INF
+	var origin := Vector2(wing.pos)
+	var radius_sq := radius * radius
+	for other_carrier in (world.ships.values() if active_carriers == null else active_carriers):
+		if other_carrier.system != carrier.system or other_carrier.dock != 0 or other_carrier.layer or not world.enemy(carrier, other_carrier):
+			continue
+		for other_wing in other_carrier.battle.get("fighter_wings", []):
+			if other_wing.hp <= 0.0 or not other_wing.sortie:
+				continue
+			var role_weight := 0.55 if other_wing.get("role", "") == "bomber" else 1.0
+			for unit in other_wing.get("craft", [other_wing]):
+				if unit.hp > 0.0 and unit.sortie:
+					var dist_sq := origin.distance_squared_to(unit.pos)
+					if dist_sq < radius_sq:
+						var score := sqrt(dist_sq) * role_weight
+						if score < best_score:
+							best_score = score
+							found = unit
+	return found
+
 static func engagement_range(spec: Dictionary) -> float:
 	return clampf(spec.get("range",4000.0) * 0.25,200.0,1800.0)
 
@@ -179,7 +202,8 @@ static func advance_squad(world, carrier: Dictionary, wing: Dictionary, spec: Di
 		units.resize(count+extra)
 	var operational := engagement_range(spec)
 	var in_range := not enemy.is_empty() and Vector2(carrier.pos).distance_squared_to(enemy.pos) <= operational*operational
-	var launch_ready: bool = combat.ready(carrier)
+	var carrier_retreating: bool = str(carrier.battle.get("ai", "")) == "脱离交战"
+	var launch_ready: bool = combat.ready(carrier) and not carrier_retreating
 	var alive := 0
 	var flying := 0
 	var returning := 0
@@ -210,7 +234,7 @@ static func advance_squad(world, carrier: Dictionary, wing: Dictionary, spec: Di
 			if not prior.is_empty() and combat.available(prior,carrier.system) and world.enemy(carrier,prior) and Vector2(carrier.pos).distance_to(prior.pos)<=operational*1.12:
 				if mission_target.is_empty() or (run.get("phase","") in ["strafe","break"] and unit.pos.distance_to(prior.pos)<operational*0.7):
 					mission_target=prior
-		if float(unit.hp) < unit_hp*0.40 or mission_target.is_empty():
+		if float(unit.hp) < unit_hp * (0.65 if carrier_retreating else 0.40) or mission_target.is_empty():
 			unit.returning = true
 		if not unit.sortie:
 			unit.pos = berth
@@ -274,17 +298,19 @@ static func steer(wing: Dictionary, destination: Vector2, delta: float, pace: fl
 ## Flanking gates move with the target, while the direction of each attack run
 ## stays fixed. Passing the target takes the squadron away before its next turn.
 static func strafe(wing: Dictionary, enemy: Dictionary, berth: Vector2, bay: int, reach: float, delta: float) -> void:
-	var target: Vector2 = enemy.pos + Vector2(enemy.battle.get("motion",Vector2.ZERO))*0.25
+	var enemy_battle: Dictionary = enemy.get("battle",{})
+	var target: Vector2 = enemy.pos + Vector2(enemy_battle.get("motion",Vector2.ZERO))*0.25
 	var run: Dictionary = wing.get("run",{})
-	if run.get("target",-1) != enemy.id:
+	if not run.has("axis") or run.get("target",null) != enemy.id:
 		var side := 1.0 if bay % 2 == 0 else -1.0
 		var axis := target.direction_to(wing.pos)
 		if axis.is_zero_approx(): axis = Vector2.RIGHT
 		axis = axis.rotated(side*(0.52+0.13*(bay%3)))
-		var arc := float(enemy.battle.get("shield_arc_live",0))
-		var facing := float(enemy.heading)+float(enemy.battle.get("shield_offset",0))
-		if enemy.battle.shield and arc > 0.1 and arc < TAU-0.4 and absf(angle_difference(facing,axis.angle())) < arc*0.5:
-			axis = Vector2.from_angle(facing+side*(arc*0.5+0.22))
+		var arc := float(enemy_battle.get("shield_arc_live",0))
+		var facing := float(enemy.get("heading",0.0))+float(enemy_battle.get("shield_offset",0))
+		if bool(enemy_battle.get("shield",false)) and arc > 0.1 and arc < TAU-0.4 and absf(angle_difference(facing,axis.angle())) < arc*0.5:
+			var margin := 0.45 if wing.role == "bomber" else 0.22
+			axis = Vector2.from_angle(facing+side*(arc*0.5+margin))
 		run = {"target":enemy.id,"phase":"flank","side":side,"axis":axis,"passes":0}
 		wing.run = run
 	var axis: Vector2 = run.axis
@@ -344,8 +370,16 @@ static func attack(world, carrier: Dictionary, enemy: Dictionary, wing: Dictiona
 	var cycle: int = wing.get("cycle",0)
 	var weapon: Dictionary = {} if shots.is_empty() else shots[cycle % shots.size()]
 	var reach := float(weapon.get("range",120.0))
+	var pursuing_air := {}
+	if wing.role == "interceptor" or wing.role == "fighter":
+		var air_radius := maxf(reach * 2.2, 260.0) if wing.role == "interceptor" else 220.0
+		var air_foe := air_superiority_target(world, carrier, wing, air_radius, airborne)
+		if not air_foe.is_empty() and (wing.role == "interceptor" or Vector2(air_foe.pos).distance_squared_to(carrier.pos) < 320.0 * 320.0):
+			pursuing_air = air_foe
 	if wing.role == "support":
 		fly(wing,berth+berth.direction_to(goal)*53.0,delta)
+	elif not pursuing_air.is_empty():
+		steer(wing, Vector2(pursuing_air.pos), delta, 1.0)
 	else:
 		strafe(wing,enemy,berth,bay,reach,delta)
 	if wing.cool > 0.0 or weapon.is_empty():
@@ -355,19 +389,24 @@ static func attack(world, carrier: Dictionary, enemy: Dictionary, wing: Dictiona
 		if intercept(world,carrier,wing,spec,multiplier,missiles,airborne):
 			return
 		if wing.role == "fighter" or wing.role == "interceptor":
-			var hostile := threat(world,carrier,wing.pos,reach,airborne)
+			var hostile := pursuing_air if not pursuing_air.is_empty() and Vector2(wing.pos).distance_squared_to(pursuing_air.pos) <= reach * reach else threat(world,carrier,wing.pos,reach,airborne)
 			if not hostile.is_empty() and Vector2.from_angle(wing.heading).dot(Vector2(wing.pos).direction_to(hostile.pos)) > 0.70:
 				hostile.hp -= weapon.damage * wing.count_live * multiplier
 				wing.cool = weapon.cycle
 				wing.cycle = cycle + 1
 				return
+	if not pursuing_air.is_empty():
+		return
 	var flight_time := minf(0.50,Vector2(wing.pos).distance_to(goal)/maxf(1.0,weapon.speed))
-	var aim: Vector2 = goal+Vector2(enemy.battle.get("motion",Vector2.ZERO))*flight_time
+	var aim: Vector2 = goal+Vector2(enemy.get("battle",{}).get("motion",Vector2.ZERO))*flight_time
 	if Vector2(wing.pos).distance_squared_to(goal) > reach*reach:
 		return
 	if wing.role != "support" and Vector2.from_angle(wing.heading).dot(Vector2(wing.pos).direction_to(aim)) < 0.76:
 		return
 	var bomber: bool = wing.role == "bomber"
+	# Bombers hold ordnance rather than wasting torpedoes on a phased hull.
+	if bomber and (enemy.battle.get("phase_active", false) or (enemy.battle.get("system_time", 0.0) > 0.0 and enemy.battle.get("active_profile", {}).get("effect", "") == "blink")):
+		return
 	var burst: int = shots.size() if bomber else 1
 	for mount in burst:
 		weapon = shots[(cycle+mount)%shots.size()]
@@ -425,7 +464,7 @@ static func launch(world, carrier: Dictionary, enemy: Dictionary, wing: Dictiona
 	var salvo := int(weapon.get("salvo",1))
 	var muzzle := Vector2(wing.pos)
 	var time := minf(0.50,muzzle.distance_to(enemy.pos)/maxf(1.0,weapon.speed))
-	var axis := muzzle.direction_to(Vector2(enemy.pos)+Vector2(enemy.battle.get("motion",Vector2.ZERO))*time)
+	var axis := muzzle.direction_to(Vector2(enemy.pos)+Vector2(enemy.get("battle",{}).get("motion",Vector2.ZERO))*time)
 	for round_index in salvo:
 		var heading := axis.rotated((round_index-(salvo-1)*0.5)*0.045)
 		world.projectiles.append({"pos":muzzle,"vel":heading*weapon.speed,"speed":weapon.speed,"life":maxf(0.55,weapon.range/weapon.speed*1.9),

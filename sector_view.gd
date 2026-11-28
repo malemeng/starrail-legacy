@@ -1,6 +1,7 @@
 extends Control
 
 const Pixels = preload("res://art/pixel_art.gd")
+const Art = preload("res://presentation.gd")
 const Hulls = preload("res://hull_catalog.gd")
 const Battle = preload("res://combat.gd")
 const Celestial = preload("res://celestial.gd")
@@ -580,6 +581,15 @@ func local_map(world, vessel: Dictionary, system_index: int) -> void:
 		if not vessel.is_empty() and vessel.pos.distance_to(wreck.pos) < 95.0 and not vessel.locked and wreck.stock.max() > 0:
 			tag(label_at+Vector2(0,17),"[G] 打捞",GOLD)
 	for other in world.ships.values():
+		if other.get("disabled", false) and other.system == system_index and not other.layer and (vessel.is_empty() or game.flight.visible_contact(vessel, other)):
+			var disabled_pos := screen(other.pos)
+			var sprite := Art.ship(other.kind)
+			var dimensions := sprite.get_size() * clampf(zoom, 0.20, 1.0)
+			draw_texture_rect(sprite, Rect2(disabled_pos - dimensions * 0.5, dimensions), false, Color(0.65, 0.65, 0.65))
+			ink(disabled_pos + Vector2(10, 14), "%s · 停机" % world.HULLS[other.kind], GOLD, 12)
+			if world.can_board_ship(other, vessel):
+				tag(disabled_pos + Vector2(10, 32), "[G] 登舰接管", GOLD)
+			continue
 		if not Battle.available(other, system_index) or (not vessel.is_empty() and not game.flight.visible_contact(vessel,other)):
 			continue
 		if other.has("defense_port"):

@@ -68,8 +68,8 @@ func run() -> void:
 		if frame == 5:
 			check(distant.pos == hidden_start,"distant freight stays on the daily simulation")
 	check(changed == 60 and visible_changes == 60,"the actual hull changes position on every one of sixty consecutive physics frames")
-	check(absf(min_step-expected)<0.06 and absf(max_step-expected)<0.06 and world.day == 4,"day boundaries preserve route speed without a second movement pulse")
-	check(patrol.pos.distance_to(original_patrol.move_toward(patrol_target,160.0))<0.1,"civil patrol follows the correct per-day speed")
+	check(absf(min_step-expected)<0.06 and absf(max_step-expected)<0.06 and world.day == int(game.flight.FLIGHT_DAYS_PER_SECOND),"day boundaries preserve route speed without a second movement pulse")
+	check(patrol.pos.distance_to(original_patrol.move_toward(patrol_target,40.0 * game.flight.FLIGHT_DAYS_PER_SECOND))<0.1,"civil patrol follows the correct per-day speed")
 	check(distant.pos.distance_to(hidden_start.move_toward(world.systems[1].field,expected*60))<0.2,"distant and visible routes cover the same distance after four days")
 	game.speed = 0
 	var frozen: Vector2 = freighter.pos
@@ -77,7 +77,7 @@ func run() -> void:
 	check(freighter.pos == frozen,"pausing freezes the visible ship")
 	game.speed = 1
 	var destination: Dictionary = world.ports[port]
-	destination.pos = frozen + Vector2(3,0)
+	destination.pos = frozen + Vector2(1.5,0)
 	game.step_simulation(Vector2.ZERO,false,false,Vector2.ZERO,false)
 	check(freighter.dock == port and freighter.travel.is_empty(),"a short final step docks the real ship at the actual destination")
 	game.galaxy = true

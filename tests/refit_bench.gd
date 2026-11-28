@@ -17,6 +17,74 @@ func check(ok: bool, label: String) -> void:
 func _initialize() -> void:
 	run.call_deferred()
 
+func find_button(parent: Node, caption: String) -> Button:
+	for button: Button in parent.find_children("*", "Button", true, false):
+		if button.text == caption and button.is_visible_in_tree():
+			return button
+	return null
+
+func test_ship_market(game, port: Dictionary, kind: int) -> void:
+	var world = game.world
+	world.active().wallet = 100000
+	port.treasury = 100000
+	port.hulls[kind] = 1
+	game.dock_view.model_id = kind
+	game.dock_view.open_section("yard")
+	var stage: Control = game.dock_view.stage
+	var purchase := find_button(stage, "购买并登记到本站")
+	check(purchase != null and not purchase.disabled, "new ship can be bought from graphical yard")
+	if purchase == null:
+		return
+	purchase.pressed.emit()
+	var id: int = game.dock_view.last_bought_ship_id
+	check(id != 0 and world.ships.has(id), "new ship is delivered to the dock")
+	if not world.ships.has(id):
+		return
+	var ship: Dictionary = world.ships[id]
+	var base := Hulls.capacity(ship)
+	check(Economy.plug_in(world, port.id, id, "buffer", "install") and Hulls.capacity(ship) > base, "fitting a plugin changes the actual ship stats")
+	var intact_quote := Economy.used_ship_sale_quote(world, id, port.id)
+	ship.hp *= 0.55
+	var damaged_hp: float = ship.hp
+	check(Economy.used_ship_sale_quote(world, id, port.id) < intact_quote, "hull damage reduces the trade-in quote")
+	var sale_tab := find_button(stage, "出售舰船")
+	sale_tab.pressed.emit()
+	var sale: Button
+	for button: Button in stage.find_children("*", "Button", true, false):
+		if button.text == "出售…" and button.is_visible_in_tree() and not button.disabled:
+			sale = button
+			break
+	check(sale != null and Economy.used_ship_sale_quote(world, world.ride().id, port.id) == 0, "sale offers uncrewed ship and protects the flagship")
+	if sale == null:
+		return
+	sale.pressed.emit()
+	var dialog: ConfirmationDialog = game.find_children("*", "ConfirmationDialog", true, false).back()
+	dialog.confirmed.emit()
+	check(not world.ships.has(id), "confirmed sale removes the ship from player assets")
+	var listing: Dictionary = port.used_hulls.back()
+	var old_wallet: int = world.active().wallet
+	check(Economy.buy_used_ship(world, world.player, port.id, listing.id, listing.price + 1) == 0 and world.active().wallet == old_wallet,
+		"stale used ship purchase has no side effects")
+	var used_tab := find_button(stage, "二手船")
+	used_tab.pressed.emit()
+	check(find_button(stage, "购买二手船") != null and port.used_hulls.size() >= 2, "used tab lists player sale plus dealer stock")
+	var review: Button = stage.find_child("UsedListing%d" % listing.id, true, false)
+	review.pressed.emit()
+	var review_dialog: ConfirmationDialog = game.find_children("*", "ConfirmationDialog", true, false).back()
+	var repair_cost := Economy.used_plugin_repair_cost(kind, listing) + Economy.used_hull_repair_cost(kind, listing)
+	check(world.active().wallet == old_wallet and review_dialog.dialog_text.contains("¢%d" % (listing.price + repair_cost)), "purchase review shows the actual total without settling")
+	review_dialog.confirmed.emit()
+	var bought: int = game.dock_view.last_bought_ship_id
+	check(bought != 0 and world.ships[bought].plugins.values().has(true), "used ship preserves a damaged plugin")
+	if bought == 0:
+		return
+	var used_ship: Dictionary = world.ships[bought]
+	check(is_equal_approx(used_ship.hp, damaged_hp) and world.active().wallet == old_wallet - listing.price, "purchase preserves hull damage and charges exactly the confirmed price")
+	var fault: String = used_ship.plugins.find_key(true)
+	check(Economy.plug_in(world, port.id, bought, fault, "repair") and not used_ship.plugins[fault], "shipyard repairs a damaged plugin")
+	var saved := preload("res://world.gd").new()
+	check(saved.load_state(world.snapshot()) and saved.ships[bought].plugins == used_ship.plugins, "repaired plugins survive save and load")
+
 func run() -> void:
 	var game = Game.instantiate()
 	game.test_profile = true
@@ -34,8 +102,10 @@ func run() -> void:
 	var old: String = vessel.fit.weapons[0]
 	var outpost := {"id":port.id,"module":Economy.Industry.Module.MINE,"modules":[Economy.Industry.Module.MINE],"build":0}
 	check("lance" not in Economy.station_weapons(world,outpost),"ordinary mine uses light catalog")
+	check("pulse_08" in Economy.station_weapons(world,outpost) and "lance_04" not in Economy.station_weapons(world,outpost),"ordinary mine stocks a light laser")
 	outpost.modules.append(Economy.Industry.Module.YARD)
 	check("lance" in Economy.station_weapons(world,outpost),"adding a shipyard unlocks heavy public weapons")
+	check("lance_04" in Economy.station_weapons(world,outpost),"shipyard stocks a heavy laser")
 	var request := {"slot":0,"weapon":""}
 	var wallet: int = world.active().wallet
 	var quote: Dictionary = api.dispatch("refit_quote",request).result
@@ -60,7 +130,7 @@ func run() -> void:
 	click.position = blueprint.mount_point(0)
 	blueprint._gui_input(click)
 	store = game.body.find_child("WeaponChoices",true,false).get_parent()
-	check(store.comparison.get_child_count() == 21,"compare both guns on six metrics")
+	check(store.comparison.get_child_count() == 30 and store.comparison.get_child(3).text == "伤害类型" and store.comparison.get_child(6).text == "对盾倍率" and store.comparison.get_child(9).text == "对甲倍率","compare damage roles alongside existing weapon metrics")
 	store.choices.select(store.ids.find(""))
 	store.choices.item_selected.emit(store.choices.selected)
 	store.install.pressed.emit()
@@ -103,6 +173,7 @@ func run() -> void:
 		await process_frame
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png(OS.get_temp_dir().path_join("starrail-refit-bench.png"))
+	test_ship_market(game, port, vessel.kind)
 	print("REFIT BENCH ",checks-failures,"/",checks)
 	game.queue_free()
 	await process_frame

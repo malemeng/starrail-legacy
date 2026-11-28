@@ -2,6 +2,7 @@ extends SceneTree
 
 const Scene = preload("res://game.tscn")
 const Bridge = preload("res://agent_bridge.gd")
+const Battle = preload("res://combat.gd")
 var failures := 0
 var checks := 0
 
@@ -68,6 +69,26 @@ func run():
 	canvas.clear_wrecks()
 	canvas.sync_battlefield(lead.system)
 	check(canvas.wreck_views.has(wid) and not canvas.burning_wrecks.has(wid),"revisiting the battlefield shows a cold hull")
+	var target_id: int = world.ship(0, 0, 0, world.RAIDERS, lead.system, lead.pos + Vector2(125, 0))
+	var target: Dictionary = world.ships[target_id]
+	target.raid = lead.flag
+	var probe := RandomNumberGenerator.new()
+	probe.state = world.rng.state
+	while probe.randf() >= 0.45:
+		world.rng.randf()
+	target.hp = 0.0
+	world.combat_ship_loss(target_id, world.player)
+	check(target.get("disabled", false) and target.plugins.values().has(true) and not Battle.available(target, lead.system), "lethal hit can disable a ship and damage a plugin")
+	check(not world.board_ship(target_id), "boarding rejects out-of-range ships")
+	lead.pos = target.pos - Vector2(80, 0)
+	lead.locked = true
+	check(not world.board_ship(target_id), "boarding rejects active combat")
+	lead.locked = false
+	var disabled_save := preload("res://world.gd").new()
+	check(disabled_save.load_state(world.snapshot()) and disabled_save.ships[target_id].get("disabled", false), "disabled ships persist through saves")
+	game.flight.salvage()
+	check(target.owner == world.player and not target.get("disabled", false) and target.hp > 1.0 and target.plugins.values().has(true), "normal salvage action boards the disabled enemy and preserves its damage")
+	check(not world.board_ship(target_id), "a captured ship cannot be boarded twice")
 	if DisplayServer.get_name() != "headless":
 		await process_frame
 		await RenderingServer.frame_post_draw

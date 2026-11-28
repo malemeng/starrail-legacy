@@ -3,7 +3,8 @@ extends VBoxContainer
 const Hulls = preload("res://hull_catalog.gd")
 const Economy = preload("res://economy.gd")
 const Blueprint = preload("res://scripts/ui/refit_blueprint.gd")
-const ROWS := [["齐射伤害","volley","%.1f"],["满弹 DPS","dps","%.1f"],
+const ROWS := [["伤害类型","damage_type","%s"],["对盾倍率","shield_mult","×%.2f"],["对甲倍率","armor_mult","×%.2f"],
+	["齐射伤害","volley","%.1f"],["满弹 DPS","dps","%.1f"],
 	["持续 DPS","sustained_dps","%.1f"],["幅能 / 伤害","flux_per_damage","%.2f"],["射程","range","%.0f"],["装配点","op","%d"]]
 
 var game

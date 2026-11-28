@@ -120,7 +120,46 @@ func systems_and_campaign() -> void:
 func _initialize() -> void:
 	main.call_deferred()
 
+func missile_fire_discipline() -> void:
+	var arena := Arena.new()
+	var gunner := design(arena, "hammerhead", 1, 1, Vector2.ZERO)
+	var target := design(arena, "hammerhead", 2, 2, Vector2(300, 0))
+	var missile_slot: int = gunner.fit.weapons.rfind("missile_00")
+	var ammo: float = gunner.battle.magazines[missile_slot]
+	target.heading = PI
+	Battle.shield(target, true)
+	Battle.tick(target, 1.0)
+	Battle.auto_fire(arena, gunner, target)
+	check(not arena.projectiles.is_empty() and gunner.battle.magazines[missile_slot] == ammo, "AI saves high explosive missiles when guns can pressure the front shield")
+	gunner.battle.disabled_slots[0] = 5.0
+	gunner.battle.disabled_slots[1] = 5.0
+	Battle.auto_fire(arena, gunner, target)
+	check(gunner.battle.magazines[missile_slot] < ammo, "AI can use missiles when shield-pressure guns are disabled")
+	gunner.battle.disabled_slots.fill(0.0)
+	gunner.battle.cooldowns.fill(0.0)
+	gunner.battle.soft_flux = 0.0
+	ammo = gunner.battle.magazines[missile_slot]
+	target.heading = 0.0
+	Battle.auto_fire(arena, gunner, target)
+	check(gunner.battle.magazines[missile_slot] < ammo, "AI fires high explosive missiles into an exposed stern")
+
+func weapon_roles() -> void:
+	var arena := Arena.new()
+	var gunner := design(arena, "wolf", 1, 1, Vector2.ZERO)
+	var target := design(arena, "wolf", 2, 2, Vector2(350, 0))
+	var hp: float = target.hp
+	Battle.train(gunner, target.pos, 1.0)
+	check(not Battle.fire_slot(arena, gunner, 0, target.pos, target.id), "short-range pulse cannot reach the target")
+	gunner.fit.weapons[0] = "pulse_08"
+	Battle.train(gunner, target.pos, 1.0)
+	check(Battle.fire_slot(arena, gunner, 0, target.pos, target.id) and target.hp < hp and arena.projectiles.is_empty(), "small laser reaches further and damages the target immediately")
+	var rapid: Dictionary = Hulls.WEAPONS.missile_05
+	var heavy: Dictionary = Hulls.WEAPONS.missile_06
+	check(rapid.ammo >= heavy.ammo * 3 and rapid.cool * 2 < heavy.cool and rapid.speed > heavy.speed, "rapid missiles have a larger magazine, shorter cycle, and faster flight than heavy missiles")
+
 func main() -> void:
+	missile_fire_discipline()
+	weapon_roles()
 	var arena := Arena.new()
 	var ship := vessel(1, 1)
 	var attacker := vessel(2, 2)

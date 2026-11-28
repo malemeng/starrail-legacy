@@ -868,7 +868,7 @@ func run_bridge() -> void:
 	dock_action_btn = button(quick_actions, "停靠 / 离港  E", flight.dock)
 	nav_button = button(quick_actions, key_caption("直达导航","N"), open_station_navigator)
 	nav_button.tooltip_text = "选择星区中任意已知空间站，自动规划本星系或跨星系超空间直达航线。"
-	button(quick_actions, key_caption("采矿 / 打捞","G"), flight.salvage)
+	button(quick_actions, key_caption("采矿 / 打捞 / 登舰","G"), flight.salvage)
 	var field_fix := button(quick_actions, "应急抢修", flight.field_repair)
 	field_fix.tooltip_text = "非交火状态下在太空抢修旗舰与护航舰：消耗船体部件/合金/废料，或无料应急恢复至 45% 船体。"
 	autopilot_button = button(quick_actions, key_caption("战斗托管: 关","U"), toggle_autopilot)
@@ -967,7 +967,9 @@ func viewed_ship() -> Dictionary:
 		if not watched.is_empty() and world.can_operate(watched):
 			return watched
 		watch_ship_id = 0
-	return world.ride()
+	var actor: Dictionary = world.active()
+	var liner: Dictionary = world.ships.get(actor.get("transit_ship", 0), {})
+	return liner if not liner.is_empty() else world.ride()
 
 func current_system() -> int:
 	var vessel: Dictionary = viewed_ship()
@@ -1906,7 +1908,7 @@ func update_bridge(delta: float) -> void:
 		audio.mix_flight(fight,pressure,ship.get("battle",{}).get("vent",false) and speed != 0,delta)
 	if world.player != 0 and canvas.visible and (agent_bridge == null or DisplayServer.get_name() != "headless"):
 		var vessel: Dictionary = viewed_ship()
-		var use_galaxy: bool = vessel.get("layer", false) if watch_ship_id > 0 else galaxy
+		var use_galaxy: bool = vessel.get("layer", false) if watch_ship_id > 0 or world.active().has("transit_ship") else galaxy
 		canvas.galaxy = use_galaxy
 		canvas.chart_mode = system_chart and not use_galaxy
 		canvas.zoom = galaxy_zoom if use_galaxy else flight_zoom

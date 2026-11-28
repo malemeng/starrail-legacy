@@ -34,6 +34,7 @@ func run() -> void:
 	var liner: Dictionary = Economy.docked_liners(world, home.id).front()
 	check_fares(game, bridge, liner)
 	check_companies(world, bridge, home, liner)
+	check_player_departure(game, liner)
 	game.free()
 	print("Passenger services ", checks - failures, "/", checks)
 	quit(1 if failures else 0)
@@ -85,6 +86,31 @@ func check_fares(game, bridge, liner: Dictionary) -> void:
 			break
 	check(passenger.wallet == 0 and int(passenger.get("transit_ship", 0)) == int(liner.id), "port button charges its displayed fare")
 	bridge.dispatch("disembark_liner", {})
+
+func check_player_departure(game, liner: Dictionary) -> void:
+	var world: World = game.world
+	world.active().wallet = 900
+	game.set_speed(0)
+	game.refresh()
+	for button: Button in game.body.find_children("*", "Button", true, false):
+		if button.text == "购票乘船":
+			button.pressed.emit()
+			break
+	if not check(world.active().get("transit_ship", 0) == liner.id and game.speed == 2, "buying a ticket resumes a paused clock"):
+		return
+	check(game.viewed_ship().get("id", 0) == liner.id, "camera follows the passenger liner")
+	var destination: int = world.active().travel_dest
+	var start_day := world.day
+	game.flight.step(2.0 / 3.0)
+	check(world.day == start_day + 2 and liner.dock == 0 and not liner.travel.is_empty(), "normal play dispatches a docked liner after the daily layover")
+	var position: Vector2 = liner.pos
+	game.flight.step(1.0 / 6.0)
+	check(liner.pos != position or liner.layer or liner.dock != 0, "passenger ship advances between days on screen")
+	for day in 96:
+		if not world.active().has("transit_ship"):
+			break
+		game.flight.step(1.0 / 3.0)
+	check(not world.active().has("transit_ship") and world.active().loc == destination, "passenger automatically disembarks at the ticketed port (day %d, dock %d, destination %d, remaining %s)" % [world.day, liner.dock, destination, liner.travel])
 
 func check_companies(world: World, bridge, home: Dictionary, public_liner: Dictionary) -> void:
 	var founder := world.random_person(world.NEUTRAL, int(home.id))

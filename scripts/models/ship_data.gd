@@ -75,6 +75,8 @@ static func decode(data: Dictionary, ware_count: int) -> Dictionary:
 		return {}
 	var ship := data.duplicate(true)
 	ship.kind = kind
+	# Rebuild cached weapon ranges and DPS from the current catalog after loading.
+	ship.battle.erase("engagement_weapons")
 	var record: Dictionary = ship.fit
 	record.erase("mounts")
 	record.weapons = []

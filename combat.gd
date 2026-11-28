@@ -6,13 +6,14 @@ const Hulls = preload("res://hull_catalog.gd")
 const Defenses = preload("res://scripts/battle/defenses.gd")
 const Wings = preload("res://scripts/battle/wings.gd")
 const Abilities = preload("res://scripts/battle/abilities.gd")
+const ShipAI = preload("res://scripts/battle/ship_ai.gd")
 const ORDERS := ["自由交战", "护卫旗舰", "集火当前目标", "撤退"]
 
 static func implementation() -> Script:
 	return available.get_object() as Script
 
 static func available(vessel: Dictionary, system: int) -> bool:
-	return vessel.system == system and vessel.dock == 0 and not vessel.layer and not vessel.battle.retired and vessel.hp > 0.0
+	return vessel.system == system and vessel.dock == 0 and not vessel.layer and not vessel.get("disabled", false) and not vessel.battle.retired and vessel.hp > 0.0
 
 static func ready(vessel: Dictionary) -> bool:
 	var state: Dictionary = vessel.battle
@@ -30,7 +31,7 @@ static func phased_state(state: Dictionary) -> bool:
 static func ensure_state(vessel: Dictionary) -> void:
 	var state: Dictionary = vessel.battle
 	var weapons: Array = vessel.fit.weapons
-	if state.has("turret_rates") and state.weapons_seen == weapons:
+	if state.has("engagement_weapons") and state.weapons_seen == weapons:
 		return
 	if not state.has("shield_offset"):
 		state.merge({"shield_offset":0.0,"shield_target":0.0,"shield_arc_live":0.0,"phase_active":false,
@@ -41,6 +42,7 @@ static func ensure_state(vessel: Dictionary) -> void:
 	var far := 0.0
 	var point_defense_slots: Array[int] = []
 	var reload_slots: Array[int] = []
+	var engagement_weapons: Array[Dictionary] = []
 	var turret_rates := PackedFloat32Array()
 	for key in ["recoil","turret_angles","disabled_slots","magazines","weapons_seen"]:
 		var list: Array = state[key]
@@ -57,6 +59,9 @@ static func ensure_state(vessel: Dictionary) -> void:
 		if not spec.is_empty() and not spec.get("pd", false):
 			near = minf(near, spec.range)
 			far = maxf(far, spec.range)
+			var ammo: bool = spec.get("ammo", 0) > 0
+			engagement_weapons.append({"slot": i, "range": float(spec.range), "ammo": ammo,
+				"dps": float(Hulls.weapon_metrics(weapon).sustained_dps)})
 		if state.weapons_seen[i] == weapon:
 			continue
 		state.weapons_seen[i] = weapon
@@ -68,6 +73,8 @@ static func ensure_state(vessel: Dictionary) -> void:
 	state.longest_weapon = far if far > 0.0 else 420.0
 	state.pd_slots = point_defense_slots
 	state.reload_slots = reload_slots
+	engagement_weapons.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.range > b.range)
+	state.engagement_weapons = engagement_weapons
 	state.turret_rates = turret_rates
 	Defenses.grid_for(vessel)
 
@@ -518,14 +525,19 @@ static func auto_fire(world, vessel: Dictionary, foe: Dictionary, pilot: bool = 
 	var disabled: Array = state.disabled_slots
 	var capacity := Hulls.capacity(vessel)
 	var foe_shielded: bool = foe.battle.get("shield", false) and fraction(foe) < 0.35
-	var has_non_missile := false
+	var can_pressure_shield := false
 	if not pilot and foe_shielded:
-		for key: String in fit.weapons:
-			if not key.is_empty():
-				var wspec: Dictionary = Hulls.WEAPONS[key]
-				if not wspec.get("pd", false) and not wspec.get("missile", false):
-					has_non_missile = true
-					break
+		for weapon: Dictionary in state.engagement_weapons:
+			var slot: int = weapon.slot
+			var gun: Dictionary = Hulls.WEAPONS[fit.weapons[slot]]
+			if gun.get("missile",false) or int(gun.type) == 1 or timers[slot] > 0.55 or disabled[slot] > 0.0:
+				continue
+			if weapon.ammo and state.magazines[slot] < 1.0:
+				continue
+			var intercept := lead_for_slot(vessel, foe, slot)
+			if intercept.is_finite() and can_aim(vessel,slot,intercept,gun.range):
+				can_pressure_shield = true
+				break
 	for group in groups.size():
 		if pilot and not fit.auto[group]:
 			continue
@@ -538,10 +550,17 @@ static func auto_fire(world, vessel: Dictionary, foe: Dictionary, pilot: bool = 
 				var flux_cost := float(spec.flux)
 				if flux_cost > 0.0 and state.hard_flux + state.soft_flux + flux_cost >= capacity * 0.96 and foe.hp > float(spec.damage) * 1.5:
 					continue
-				if foe_shielded and has_non_missile and spec.get("ammo", 0) > 0 and spec.get("missile", false) and int(spec.type) == 1:
-					continue
+				if can_pressure_shield and Defenses.covered(foe, slot_position(vessel, slot)):
+					var dtype := int(spec.type)
+					if spec.get("ammo", 0) > 0 and spec.get("missile", false) and dtype == 1:
+						continue
+					# Hold inefficient direct-fire HE (0.5x) and Frag (0.25x) guns against low-flux shields when our flux is already elevated.
+					if not spec.get("missile", false) and (dtype == 1 or dtype == 3) and flux_cost > 0.0 and fraction(vessel) > 0.55:
+						continue
 			var aim := lead_for_slot(vessel, foe, slot)
 			if not aim.is_finite():
+				if not pilot and not spec.get("missile",false):
+					continue
 				aim = foe.pos
 			_fire_slot_prepared(world, vessel, slot, aim, foe.id)
 
@@ -775,7 +794,10 @@ static func impact(world, shot: Dictionary, contact: Dictionary, beam: bool = fa
 	if world.ships.has(shot.ship):
 		world.ships[shot.ship].locked = true
 	if victim.hp <= 0.0:
-		world.destruction(victim.id, shot.credit)
+		if world.has_method("combat_ship_loss"):
+			world.combat_ship_loss(victim.id, shot.credit)
+		else:
+			world.destruction(victim.id, shot.credit)
 
 static func project(world, system_id: int, delta: float) -> void:
 	if world.projectiles.is_empty():
@@ -881,7 +903,7 @@ static func project(world, system_id: int, delta: float) -> void:
 		elif blast.life <= 0.0:
 			world.projectiles.remove_at(index)
 
-static func ai_mode(vessel: Dictionary, distance: float, personality: int = 2) -> String:
+static func ai_mode(vessel: Dictionary, distance: float, personality: int = 2, desired: float = -1.0) -> String:
 	var flux := fraction(vessel)
 	var thresholds := [0.92,0.85,0.62,0.45,0.28]
 	if vessel.battle.overload > 0.0 or vessel.battle.vent:
@@ -891,14 +913,39 @@ static func ai_mode(vessel: Dictionary, distance: float, personality: int = 2) -
 	if Abilities.active(vessel).get("effect","")=="incursion" and flux<0.78: return "压进"
 	if flux >= float(thresholds[personality]) or (vessel.battle.ai == "降盾散热" and flux > minf(0.38, thresholds[personality] * 0.65)):
 		return "降盾散热"
-	if distance > preferred_range(vessel, personality):
+	if distance > (preferred_range(vessel, personality) if desired < 0.0 else desired):
 		return "压进"
 	return "侧翼拉扯"
 
 static func preferred_range(vessel: Dictionary, personality: int) -> float:
 	ensure_state(vessel)
-	var factors := [0.55,0.75,0.95,1.05,1.15]
-	return float(vessel.battle.shortest_weapon if personality < 2 else vessel.battle.longest_weapon) * float(factors[personality])
+	var state: Dictionary = vessel.battle
+	var factors := [0.65, 0.77, 0.86, 0.91, 0.95]
+	var factor: float = factors[personality]
+	if ShipAI.is_standoff_carrier(vessel):
+		var op_range := Wings.operation_range(vessel)
+		return clampf(op_range * lerpf(0.62, 0.90, float(personality) / 4.0), 240.0, 620.0)
+	var available_dps := 0.0
+	var fallback := 0.0
+	for weapon: Dictionary in state.engagement_weapons:
+		if state.disabled_slots[weapon.slot] > 0.55:
+			continue
+		if weapon.ammo:
+			if state.magazines[weapon.slot] >= 1.0:
+				fallback = maxf(fallback, weapon.range)
+		else:
+			available_dps += weapon.dps
+	if available_dps <= 0.0:
+		return (fallback if fallback > 0.0 else 420.0) * factor
+	# Work inward until a clear majority of sustained firepower can reach the target.
+	var in_range := 0.0
+	for weapon: Dictionary in state.engagement_weapons:
+		if weapon.ammo or state.disabled_slots[weapon.slot] > 0.55:
+			continue
+		in_range += weapon.dps
+		if in_range >= available_dps * 0.6:
+			return weapon.range * factor
+	return 420.0 * factor
 
 static func lead_point(vessel: Dictionary, target: Dictionary, group: int) -> Vector2:
 	if group < 1 or group > 3:

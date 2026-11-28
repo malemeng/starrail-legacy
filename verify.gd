@@ -565,6 +565,15 @@ func combat_edges() -> void:
 	check(world.projectiles.is_empty(),"intercepted missile is removed before impact")
 	var engage_at := Battle.preferred_range(vessel, 2)
 	check(Battle.ai_mode(vessel,engage_at+30.0) == "压进" and Battle.ai_mode(vessel,engage_at-30.0) == "侧翼拉扯","AI changes approach by weapon range")
+	var cruiser_kind := Hulls.kind_for_reference("dominator")
+	var cruiser: Dictionary = world.ships[world.ship(cruiser_kind,0,0,world.NEUTRAL,vessel.system,Vector2.ZERO)]
+	var cautious_range := Battle.preferred_range(cruiser,4)
+	check(cautious_range < Hulls.WEAPONS.howitzer.range and Battle.ai_mode(cruiser,400,4) == "压进","cautious cruiser closes to sustained gun range despite longer-range missiles")
+	for slot in cruiser.fit.weapons.size():
+		if cruiser.fit.weapons[slot] == "howitzer":
+			cruiser.battle.disabled_slots[slot] = 5.0
+	check(Battle.preferred_range(cruiser,4) > cautious_range,"cruiser adjusts standoff distance when its short-range guns are disabled")
+	world.ships.erase(cruiser.id)
 	state.hard_flux = 90.0
 	check(Battle.ai_mode(vessel,280) == "降盾散热","high flux chooses disengagement")
 	state.hard_flux = 50.0

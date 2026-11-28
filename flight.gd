@@ -2,6 +2,7 @@ extends RefCounted
 
 const Hulls = preload("res://hull_catalog.gd")
 const Battle = preload("res://combat.gd")
+const ShipAI = preload("res://scripts/battle/ship_ai.gd")
 const HullContacts = preload("res://scripts/battle/hull_contacts.gd")
 const Economy = preload("res://economy.gd")
 const Celestial = preload("res://celestial.gd")
@@ -24,6 +25,7 @@ var sensor_reading: Dictionary = {}
 var sensor_countdown := 0.0
 var scanning_threats := false
 var autopilot_engaged := false
+var fleet_context: Dictionary = {}
 
 func reset(keep_battle: bool = false) -> void:
 	var vessel: Dictionary = game.world.ride()
@@ -89,13 +91,15 @@ func ai_target(vessel: Dictionary, reach: float) -> int:
 	var high := 0.0
 	var current_score := 0.0
 	var player_ship: int = world.ride().get("id",0)
+	var attackers: Dictionary = state.get("fleet_attackers", {})
+	var threat_clock: float = float(state.get("threat_clock", 0.0))
 	for other in world.ships.values():
 		if not Battle.available(other, vessel.system) or not world.enemy(vessel, other):
 			continue
 		var distance: float = vessel.pos.distance_to(other.pos)
 		if distance > reach or (guarding and not Outlaws.permits_target(vessel,other)):
 			continue
-		if not other.locked and not Sensors.npc_contact(vessel,other,float(sensor_reading.get("profile",-1.0)) if other.id == player_ship else -1.0):
+		if not other.locked and not other.has("defense_port") and not Sensors.npc_contact(vessel,other,float(sensor_reading.get("profile",-1.0)) if other.id == player_ship else -1.0):
 			continue
 		var role: String = vessel.get("fleet_role", "ATTACK")
 		var size: int = Hulls.MODELS[other.kind].size
@@ -106,8 +110,12 @@ func ai_target(vessel: Dictionary, reach: float) -> int:
 			priority *= 1.25
 		if Battle.phased(other):
 			priority *= 0.6
+		if float(attackers.get(other.id, 0.0)) > threat_clock:
+			priority *= 1.22
 		if organization == Outlaws.PIRATES:
 			priority *= Outlaws.cargo_priority(world,other)
+		priority *= ShipAI.arc_turn_factor(vessel, other)
+		priority *= ShipAI.fleet_target_multiplier(vessel, other, fleet_context)
 		var score := priority / maxf(distance, 25.0)
 		if other.id == current.get("id", 0):
 			current_score = score
@@ -265,6 +273,19 @@ func salvage() -> void:
 	if vessel.is_empty() or game.galaxy or vessel.dock != 0 or vessel.locked:
 		return
 	var system: Dictionary = world.systems[vessel.system]
+	var boarding_target := 0
+	var nearest := INF
+	for other: Dictionary in world.ships.values():
+		if world.can_board_ship(other, vessel):
+			var distance: float = vessel.pos.distance_squared_to(other.pos)
+			if distance < nearest:
+				nearest = distance
+				boarding_target = other.id
+	if boarding_target != 0 and world.board_ship(boarding_target):
+		game.say(world.chronicle[0][1])
+		game.update_header()
+		game.assets_changed()
+		return
 	for wreck_id in world.wrecks.keys():
 		var cache: Dictionary = world.wrecks[wreck_id]
 		if cache.system == vessel.system and vessel.pos.distance_to(cache.pos) < 95 and cache.stock.max() > 0:
@@ -391,7 +412,7 @@ func escort(other: Dictionary, lead: Dictionary) -> bool:
 	var world = game.world
 	if other.has("construction_contract") and world.ConstructionContract.is_escort(other,lead,world.player):
 		return true
-	if other.id == lead.id or other.captain == 0 or not world.oversees(world.ship_principal(other)) or world.enemy(other,lead):
+	if other.id == lead.id or other.get("disabled", false) or other.captain == 0 or not world.oversees(world.ship_principal(other)) or world.enemy(other,lead):
 		return false
 	var orders: Array = other.get("order_queue",[])
 	if not orders.is_empty():
@@ -495,7 +516,7 @@ func maneuver(other: Dictionary, direction: Vector2, delta: float, heading: floa
 	var model: Dictionary = Hulls.MODELS[other.kind]
 	var acceleration: float = model.get("acceleration",240.0/(1.0+model.size*.3))
 	var turn_rate := deg_to_rad(float(model.get("turn_rate",235.0/(1+model.size*.35))))
-	var speed: float = COMBAT_SPEED_SCALE * model.speed * Hulls.crew_efficiency(other)
+	var speed: float = COMBAT_SPEED_SCALE * model.speed * Hulls.crew_efficiency(other) * Hulls.plugin_factor(other,"drive")
 	if state.system_time > 0.0:
 		var ability: Dictionary = state.get("active_profile",{})
 		direction = Battle.Abilities.heading_input(other,direction,ability)
@@ -700,50 +721,58 @@ func _engage_target(other: Dictionary, foe: Dictionary, delta: float) -> void:
 	if axis.is_zero_approx():
 		axis = Vector2.from_angle(other.heading)
 	var p := personality(other)
-	var mode := Battle.ai_mode(other, gap.length(), p)
+	var dist := gap.length()
+	var desired := Battle.preferred_range(other, p)
+	var mode := Battle.ai_mode(other, dist, p, desired)
 	var aim_point := Battle.lead_point(other, foe, other.battle.group)
 	if not aim_point.is_finite():
 		aim_point = foe.pos
 	Battle.train(other, aim_point, delta)
 	var aim_vec := aim_point - Vector2(other.pos)
-	var face_angle := aim_vec.angle() if not aim_vec.is_zero_approx() else gap.angle()
-	var imminent := false
-	var threat_pos := Vector2.INF
-	if scanning_threats:
-		imminent = Battle.fire_control.imminent(world,other,world.projectiles)
-	if not scanning_threats or imminent:
-		var nearest_threat := 16384.0
-		for projectile in world.projectiles:
-			if projectile.system == other.system and world.enemy(other, projectile):
-				var dist_sq: float = projectile.pos.distance_squared_to(other.pos)
-				if dist_sq < nearest_threat and projectile.vel.dot(other.pos - projectile.pos) > 0.0:
-					imminent = true
-					nearest_threat = dist_sq
-					threat_pos = projectile.pos
-	var lateral := axis.orthogonal() * (-1.0 if int(other.id) % 2 == 0 else 1.0)
+	var base_angle := aim_vec.angle() if not aim_vec.is_zero_approx() else gap.angle()
+	var facing_offset := ShipAI.optimal_facing_offset(other)
+	var face_angle := wrapf(base_angle + facing_offset, -PI, PI)
+	var threats := ShipAI.analyze_threats(world, other, world.projectiles, scanning_threats, Battle.fire_control)
+	var imminent: bool = threats.imminent
+	var threat_pos: Vector2 = threats.shield_aim
+	var evasion := ShipAI.tactical_evasion(world, other, foe, delta, Battle, fleet_context)
+	var lateral := axis.orthogonal() * float(evasion.lateral_sign)
+	var avoid: Vector2 = evasion.avoid
 	state.ai = mode
-	var cloak: bool = Hulls.MODELS[other.kind].get("phase",false)
-	var anticipating: bool = not cloak and Hulls.MODELS[other.kind].get("shield_type","FRONT") != "NONE" and weapon_threat(foe,other)
-	if imminent or anticipating: state.ai_shield_hold = 0.5
-	var guard: bool = imminent if cloak else state.get("ai_shield_hold",0.0) > 0
+	var model: Dictionary = Hulls.MODELS[other.kind]
+	var cloak: bool = model.get("phase", false)
+	var shield_type: String = model.get("shield_type", "FRONT")
+	var anticipating: bool = not cloak and shield_type != "NONE" and weapon_threat(foe, other)
+	if imminent or anticipating:
+		state.ai_shield_hold = 0.5
+	var guard: bool = imminent if cloak else state.get("ai_shield_hold", 0.0) > 0.0
 	var shield_aim: Vector2 = threat_pos if threat_pos.is_finite() else foe.pos
+	var flux_frac := Battle.fraction(other)
+	# Armor-tanking: at elevated flux against light kinetic chip damage only, let intact armor absorb hits instead of overloading shields.
+	var armor_tank := false
+	if not cloak and shield_type != "NONE" and threats.kinetic_only and not threats.he_or_missile and flux_frac > 0.62:
+		var incoming_angle := (shield_aim - Vector2(other.pos)).angle()
+		if ShipAI.armor_ratio_toward(other, incoming_angle) > 0.45:
+			armor_tank = true
 	if mode in ["降盾散热","脱离交战"]:
 		if state.system_time > 0.0 and state.active_profile.get("toggle", false):
 			var active_def: bool = state.active_profile.get("effect", "") in ["flare", "flak", "fortress", "damper", "screen", "extract", "blink", "thrust", "impulse", "recall"]
 			var active_cap := 0.85 if active_def else 0.58
-			if Battle.fraction(other) >= active_cap or not Battle.Abilities.ai_use(other, foe, gap.length(), imminent, false):
+			if flux_frac >= active_cap or not Battle.Abilities.ai_use(other, foe, dist, imminent, false):
 				Battle.system(world, other, -axis)
 		elif state.system_cd <= 0.0 and state.system_time <= 0.0:
 			var eff: String = Battle.Abilities.profile(other).effect
-			if eff == "extract" or (eff in ["flare", "flak", "fortress", "damper", "screen", "blink", "thrust", "impulse"] and Battle.Abilities.ai_use(other, foe, gap.length(), imminent, false)):
+			if eff == "extract" or (eff in ["flare", "flak", "fortress", "damper", "screen", "blink", "thrust", "impulse"] and Battle.Abilities.ai_use(other, foe, dist, imminent, false)):
 				Battle.system(world, other, -axis, foe.pos, foe.id)
-		Battle.shield(other, guard and Battle.fraction(other) < 0.74, shield_aim)
-		if not state.shield and not imminent and gap.length() > 210.0 and Battle.fraction(other) > 0.38 and Battle.vent(other):
+		var retreat_shield_cap := 0.82 if threats.he_or_missile else 0.74
+		Battle.shield(other, guard and not armor_tank and flux_frac < retreat_shield_cap, shield_aim)
+		if not state.shield and ShipAI.can_safe_vent(other, foe, dist, threats, evasion, Battle) and Battle.vent(other):
 			world.combat_event("vent", other.pos, other.system)
-		maneuver(other, -axis + lateral * 0.25, delta, gap.angle())
+		var retreat_heading := gap.angle()
+		if not state.shield and (shield_type == "NONE" or flux_frac >= 0.70):
+			retreat_heading = ShipAI.healthiest_armor_heading(other, gap.angle())
+		maneuver(other, (-axis + lateral * 0.25 + avoid * 0.6).limit_length(1.0), delta, retreat_heading)
 		return
-	var desired := Battle.preferred_range(other, p)
-	var dist := gap.length()
 	var tactic: int = int(game.combat_tactic) if (other.id == world.ride().get("id", 0) and game.autopilot) else -1
 	var move := Vector2.ZERO
 	if tactic == 0:
@@ -770,26 +799,37 @@ func _engage_target(other: Dictionary, foe: Dictionary, delta: float) -> void:
 		state.ai = "避战撤离"
 		move = -axis * 0.90 + lateral * 0.35
 	else:
-		var radial := 0.42 if dist > desired * 0.92 else (-0.30 if dist < desired * 0.52 else 0.0)
-		move = axis * 0.92 + lateral * 0.26 if mode == "压进" else lateral * 0.72 + axis * radial
-	if tactic != 4 and foe.hp < Hulls.MODELS[foe.kind].hp * 0.28 and Battle.fraction(other) < 0.78:
+		# Slow down before reaching gun range so a heavy ship doesn't coast past it.
+		var radial := clampf((dist - desired * 0.84) / (desired * 0.36), -0.65, 1.0)
+		move = axis * radial + lateral * lerpf(0.65, 0.20, maxf(radial, 0.0)) + avoid * 0.45 + Vector2(evasion.screen_bias)
+	var foe_vulnerable: bool = foe.battle.get("overload", 0.0) > 0.0 or foe.battle.get("vent", false) or (foe.hp < Hulls.MODELS[foe.kind].hp * 0.28 and not foe.battle.get("shield", false))
+	if tactic != 4 and foe.hp < Hulls.MODELS[foe.kind].hp * 0.28 and flux_frac < 0.78 and not ShipAI.is_standoff_carrier(other):
 		state.ai = "追击补刀"
-		move = axis * 0.96 + lateral * 0.22
-	maneuver(other, move, delta, face_angle)
+		move = axis * 0.96 + lateral * 0.22 + avoid * 0.25
+	maneuver(other, move.limit_length(1.0), delta, face_angle)
 	var shield_cap: float = 0.88 if tactic == 3 else [0.85, 0.76, 0.62, 0.48, 0.36][p]
-	Battle.shield(other, guard and Battle.fraction(other) < shield_cap+ (0.06 if state.shield else 0.0),shield_aim)
+	if threats.he_or_missile:
+		shield_cap = minf(0.92, shield_cap + 0.12)
+	Battle.shield(other, guard and not armor_tank and flux_frac < shield_cap + (0.06 if state.shield else 0.0), shield_aim)
+	# Opportunistic safe vent if enemy is helpless and our hard flux is already elevated.
+	if not state.shield and state.hard_flux / maxf(1.0, Hulls.capacity(other)) > 0.45 and ShipAI.can_safe_vent(other, foe, dist, threats, evasion, Battle) and (foe.battle.get("overload", 0.0) > 0.5 or foe.battle.get("vent", false)):
+		if Battle.vent(other):
+			world.combat_event("vent", other.pos, other.system)
+			return
 	var ability_profile := Battle.Abilities.profile(other)
 	var is_defensive: bool = ability_profile.effect in ["flare", "flak", "fortress", "damper", "screen", "extract", "blink", "thrust", "impulse", "recall"]
 	var flux_limit := 0.85 if is_defensive else 0.58
 	if state.system_time > 0.0 and state.active_profile.get("toggle", false):
-		if Battle.fraction(other) >= flux_limit or not Battle.Abilities.ai_use(other, foe, dist, imminent, mode == "压进"):
+		if flux_frac >= flux_limit or not Battle.Abilities.ai_use(other, foe, dist, imminent, mode == "压进"):
 			Battle.system(world, other, axis)
-	elif state.system_cd <= 0.0 and state.system_time <= 0.0 and Battle.fraction(other) < flux_limit:
+	elif state.system_cd <= 0.0 and state.system_time <= 0.0 and flux_frac < flux_limit:
 		var recipient: Dictionary = Battle.Abilities.lash_recipient(world, other, foe) if ability_profile.effect == "lash" else foe
 		if Battle.Abilities.ai_use(other, recipient, other.pos.distance_to(recipient.pos), imminent, mode == "压进"):
 			Battle.system(world, other, axis, recipient.pos, recipient.id)
 	var fire_cap: float = [0.86, 0.78, 0.68, 0.58, 0.48][p]
-	if Battle.fraction(other) < fire_cap:
+	if foe_vulnerable:
+		fire_cap = maxf(fire_cap, 0.90)
+	if flux_frac < fire_cap:
 		Battle.auto_fire(world, other, foe)
 
 func attack_target(id: int) -> bool:
@@ -846,6 +886,7 @@ func combat(vessel: Dictionary, delta: float, aiming: bool = false, aim: Vector2
 	for ship in world.ships.values():
 		if ship.system == vessel.system and not ship.battle.get("fighter_wings", []).is_empty():
 			carriers.append(ship)
+	fleet_context = ShipAI.build_fleet_context(world, vessel.system, Battle)
 	for other in world.ships.values():
 		if other.id == vessel.id or not world.ships.has(other.id) or not Battle.available(other, vessel.system):
 			continue
@@ -864,6 +905,7 @@ func combat(vessel: Dictionary, delta: float, aiming: bool = false, aim: Vector2
 			Battle.Wings.advance(world, other, world.ships.get(other.battle.get("target_id", 0), {}) if other.locked else {}, delta, Battle, missiles, carriers)
 	if not world.ships.has(vessel.id):
 		scanning_threats = false
+		fleet_context = {}
 		return
 	var auto_pilot: bool = game.autopilot and not game.waypoint_live
 	var auto_target := _autopilot_target(vessel) if auto_pilot else target(vessel, 510.0)
@@ -885,6 +927,7 @@ func combat(vessel: Dictionary, delta: float, aiming: bool = false, aim: Vector2
 				if vessel.hp < float(Hulls.MODELS[vessel.kind].hp) * 0.55:
 					field_repair()
 	scanning_threats = false
+	fleet_context = {}
 	var foe: Dictionary = world.ships.get(auto_target, {})
 	if not auto_pilot:
 		if aiming or not foe.is_empty():
@@ -908,7 +951,8 @@ func step(delta: float, controls: Vector2 = Vector2.ZERO, shield_held: bool = fa
 		return
 	var vessel: Dictionary = world.ride()
 	var airborne: bool = not vessel.is_empty() and vessel.dock == 0
-	var local_system: int = game.current_system() if not game.galaxy and (airborne or game.watch_ship_id > 0 or game.system_chart) else -1
+	var passenger: bool = world.active().has("transit_ship")
+	var local_system: int = game.current_system() if not game.galaxy and (airborne or game.watch_ship_id > 0 or game.system_chart or (passenger and not game.viewed_ship().get("layer", false))) else -1
 	var starts := HullContacts.capture(world,local_system) if local_system >= 0 else {}
 	var manual: bool = airborne and not game.waypoint_live
 	var engaged: bool = airborne and not game.galaxy and (game.waypoint_live or sensor_reading.is_empty()) and target(vessel,260.0,true) != 0
@@ -945,6 +989,8 @@ func step(delta: float, controls: Vector2 = Vector2.ZERO, shield_held: bool = fa
 			var model: Dictionary = Hulls.MODELS[vessel.kind]
 			var base_scale := COMBAT_SPEED_SCALE if vessel.locked else CRUISE_SPEED_SCALE
 			var flight_speed: float = Hyperspace.cruise_speed(model) if game.galaxy else base_scale * model.speed
+			if not game.galaxy and vessel.locked:
+				flight_speed *= Hulls.plugin_factor(vessel,"drive")
 			flight_speed *= Hulls.crew_efficiency(vessel)
 			if game.galaxy:
 				flight_speed *= float(sensor_reading.get("burn", 9.0)) / maxf(1.0, float(model.get("burn", 9.0)))
@@ -991,7 +1037,7 @@ func step(delta: float, controls: Vector2 = Vector2.ZERO, shield_held: bool = fa
 		Battle.shield(vessel, false)
 		Battle.tick(vessel, delta, world)
 	if not world.attention and not world.succession:
-		advance_clock(delta * days_per_second,airborne or game.watch_ship_id > 0 or game.system_chart)
+		advance_clock(delta * days_per_second,airborne or game.watch_ship_id > 0 or game.system_chart or passenger)
 	if local_system >= 0: HullContacts.resolve(world,local_system,starts)
 
 func advance_clock(days: float, observing: bool) -> void:

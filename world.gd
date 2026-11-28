@@ -958,21 +958,33 @@ func cargo_free(vessel: Dictionary) -> int:
 		free -= amount
 	return maxi(0, free)
 
-func pilot(new_ship_id: int) -> bool:
-	var character := active()
-	var vessel: Dictionary = ships.get(new_ship_id, {})
-	var old := ride()
-	var location: int = old.get("dock", character.get("loc", 0))
-	if vessel.is_empty() or location == 0 or vessel.dock != location or not can_operate(vessel):
+func can_pilot(vessel: Dictionary) -> bool:
+	if vessel.is_empty() or vessel.get("disabled", false) or not can_operate(vessel):
 		return false
+	var old := ride()
+	var location: int = old.get("dock", active().get("loc", 0))
+	if location != 0:
+		return vessel.dock == location
+	return vessel.get("boarded", false) and not old.is_empty() and not old.layer and not old.locked and vessel.system == old.system and vessel.pos.distance_to(old.pos) <= BOARDING_RANGE
+
+func pilot(new_ship_id: int) -> bool:
+	var vessel: Dictionary = ships.get(new_ship_id, {})
+	if not can_pilot(vessel):
+		return false
+	var character := active()
+	var old := ride()
+	var location: int = vessel.dock
 	if vessel.captain not in [0, player]:
 		var other: Dictionary = people[vessel.captain]
 		other.ship = 0
 		other.loc = location
 	if not old.is_empty() and old.captain == player:
 		old.captain = 0
+		if location == 0:
+			old.boarded = true
 	Economy.clear_assignments(self,vessel)
 	vessel.captain = player
+	vessel.erase("boarded")
 	character.ship = new_ship_id
 	character.loc = location
 	return true
@@ -1069,6 +1081,7 @@ func tick(days: int = 1, first_day_motion: Dictionary = {}) -> void:
 		Operations.daily(self)
 		Crises.daily(self,first_day_motion if step == 0 else {})
 		Economy.population_day(self,first_day_motion if step == 0 else {})
+		Economy.advance_passenger_services(self)
 		Politics.npc_autonomous_step(self)
 		if day % 6 == 0:
 			Outlaws.advance(self)
@@ -1087,6 +1100,85 @@ func tick(days: int = 1, first_day_motion: Dictionary = {}) -> void:
 			for wreck_id in wrecks.keys():
 				if day - wrecks[wreck_id].at > 360:
 					wrecks.erase(wreck_id)
+
+const BOARDING_RANGE := 110.0
+
+func combat_ship_loss(ship_id: int, killer: int) -> void:
+	var vessel: Dictionary = ships.get(ship_id, {})
+	if vessel.is_empty():
+		return
+	if vessel.has("defense_port") or rng.randf() >= 0.45 or not disable_ship(vessel):
+		destruction(ship_id, killer)
+
+func rescue_port(vessel: Dictionary) -> int:
+	var port_id := 0
+	var nearest := INF
+	for id in systems[vessel.system].ports:
+		var station: Dictionary = ports[id]
+		var distance: float = vessel.pos.distance_squared_to(station.pos)
+		if distance < nearest and station.build == 0 and not station.get("landing_only", false) and can_dock(vessel, station):
+			port_id = id
+			nearest = distance
+	return port_id
+
+func disable_ship(vessel: Dictionary) -> bool:
+	var tow := 0
+	if vessel.captain == player and player != 0:
+		tow = rescue_port(vessel)
+		if tow == 0:
+			return false
+	DiplomaticTrade.release_for(self, 0, vessel.id)
+	Economy.clear_assignments(self, vessel)
+	Hulls.damage_plugin(vessel.get_or_add("plugins", {}), vessel.id)
+	vessel.hp = 1.0
+	vessel.locked = false
+	vessel.battle = Hulls.battle_state(vessel.kind)
+	if tow > 0:
+		vessel.transponder = true
+		berth(vessel, tow)
+		event("旗舰失去动力，已被拖往 %s。受损插件可在整备区修复。" % ports[tow].name)
+	else:
+		vessel.disabled = true
+		vessel.battle.retired = true
+		combat_event("rupture", vessel.pos, vessel.system)
+	return true
+
+func can_board_ship(vessel: Dictionary, flagship: Dictionary) -> bool:
+	return not vessel.is_empty() and vessel.get("disabled", false) and not flagship.is_empty() and flagship.id != vessel.id and flagship.dock == 0 and not flagship.layer and not flagship.locked and vessel.system == flagship.system and flagship.pos.distance_to(vessel.pos) <= BOARDING_RANGE and (vessel.owner == player or enemy(flagship, vessel))
+
+func board_ship(ship_id: int) -> bool:
+	var vessel: Dictionary = ships.get(ship_id, {})
+	var flagship := ride()
+	if not can_board_ship(vessel, flagship):
+		return false
+	var safe_port := rescue_port(vessel)
+	var captain: Dictionary = people.get(vessel.captain, {})
+	if not captain.is_empty():
+		captain.ship = 0
+		captain.loc = safe_port
+	for passenger: int in vessel.get("passengers", []).duplicate():
+		if not Economy.disembark_passenger(self, passenger, safe_port) and people.has(passenger):
+			people[passenger].erase("transit_ship")
+			people[passenger].erase("travel_dest")
+			people[passenger].loc = 0
+	for key in ["disabled", "firm", "charter", "station_owner", "construction_contract", "passengers", "organization", "organization_branch", "engaged_by", "blockade_owner"]:
+		vessel.erase(key)
+	vessel.owner = player
+	vessel.captain = 0
+	vessel.flag = flagship.flag
+	vessel.raid = -1
+	vessel.hp = maxf(1.0, Hulls.MODELS[vessel.kind].hp * 0.25)
+	vessel.battle.retired = false
+	var tow := rescue_port(vessel)
+	if tow > 0:
+		berth(vessel, tow)
+	else:
+		vessel.boarded = true
+	var history: Array = vessel.get_or_add("history", [])
+	history.append("%d年 被 %s 登舰接管" % [2400 + day / 360, active().name])
+	var destination := "已拖往 %s。" % ports[tow].name if tow > 0 else "可在近距离从资产面板换乘。"
+	event("已登舰接管 #%d %s。%s" % [ship_id, HULLS[vessel.kind], destination])
+	return true
 
 func destruction(ship_id: int, killer: int = 0) -> void:
 	if not ships.has(ship_id):
