@@ -58,6 +58,7 @@ var last_combat_step := -1
 var last_canvas_size := Vector2.ZERO
 var fleet_selection: Array = []
 var context_regions: Array = []
+var edge_markers: Array[Dictionary] = []
 var dragging := false
 var drag_start := Vector2.ZERO
 const GRID := Color("1b3146")
@@ -896,7 +897,48 @@ func edge(point: Vector2, name_text: String, tone: Color, vessel: Dictionary, at
 	draw_colored_polygon(PackedVector2Array([pos + axis * 9, pos - axis * 4 + axis.orthogonal() * 5, pos - axis * 4 - axis.orthogonal() * 5]), tone)
 	var origin: Vector2 = vessel.get("galpos" if galaxy else "pos",at)
 	var text := name_text if vessel.is_empty() else "%s %d" % [name_text, origin.distance_to(at)]
-	tag(pos-axis*25+Vector2(-16,4),text,tone,entity)
+	var width := get_theme_default_font().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 8.0
+	var anchor := pos - axis * 25.0 + Vector2(-width * 0.5, 4.0)
+	edge_markers.append({
+		"anchor": anchor,
+		"text": text,
+		"tone": tone,
+		"entity": entity,
+		"width": width,
+		"bottom_half": pos.y > size.y * 0.5,
+	})
+
+func flush_edge_markers() -> void:
+	if edge_markers.is_empty():
+		return
+	var placed: Array[Rect2] = []
+	if not galaxy:
+		# Keep edge labels clear of the bottom-left flagship HUD and top-right radar.
+		placed.append(Rect2(6, size.y - 134, 266, 128))
+		placed.append(Rect2(size.x - 172, 6, 166, 178))
+	for marker in edge_markers:
+		var w: float = marker.width
+		var h := 17.0
+		var p: Vector2 = marker.anchor
+		p.x = clampf(p.x, 12.0, maxf(12.0, size.x - w - 12.0))
+		p.y = clampf(p.y, 24.0, maxf(24.0, size.y - 12.0))
+		var step_dir := -1.0 if marker.bottom_half else 1.0
+		var rect := Rect2(p - Vector2(4, 12), Vector2(w, h))
+		for _attempt in range(8):
+			var hit := false
+			for other in placed:
+				if rect.intersects(other):
+					hit = true
+					break
+			if not hit:
+				break
+			p.y += step_dir * (h + 2.0)
+			if p.y < 24.0 or p.y > size.y - 12.0:
+				step_dir = -step_dir
+				p.y = clampf(p.y, 24.0, maxf(24.0, size.y - 12.0))
+			rect = Rect2(p - Vector2(4, 12), Vector2(w, h))
+		placed.append(rect)
+		tag(p, marker.text, marker.tone, marker.entity)
 
 func effects(system: int) -> void:
 	for particle in particles:
@@ -932,35 +974,59 @@ func effects(system: int) -> void:
 func hud_ink(point: Vector2, caption: String, tone: Color, font_size: int = 15) -> void:
 	hud.draw_string(get_theme_default_font(), point, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, tone)
 
-func meter(pos: Vector2, amount: float, tone: Color, secondary: float = 0.0) -> void:
-	var origin := pos + Vector2(39,-8)
-	hud.draw_rect(Rect2(origin,Vector2(175,9)), Color("28374a"))
-	var base := 175 * clampf(amount,0.0,1.0)
+func meter(pos: Vector2, amount: float, tone: Color, secondary: float = 0.0, bar_width: float = 136.0) -> void:
+	var origin := pos + Vector2(36,-8)
+	hud.draw_rect(Rect2(origin,Vector2(bar_width,9)), Color("1b2b3d"))
+	var base := bar_width * clampf(amount,0.0,1.0)
 	if base > 0.0:
 		hud.draw_rect(Rect2(origin,Vector2(base,9)), tone)
-	if secondary > 0.0 and base < 175.0:
-		hud.draw_rect(Rect2(origin + Vector2(base,0),Vector2(minf(175 * secondary,175.0-base),9)), Color("e8f2f3"))
+	if secondary > 0.0 and base < bar_width:
+		hud.draw_rect(Rect2(origin + Vector2(base,0),Vector2(minf(bar_width * secondary,bar_width-base),9)), Color("f2f8fa"))
+	hud.draw_rect(Rect2(origin,Vector2(bar_width,9)), Color(0.22, 0.35, 0.46, 0.55), false, 1.0)
+
+func draw_hud_brackets(rect: Rect2, accent: Color, arm: float = 7.0) -> void:
+	var p := rect.position
+	var e := rect.end
+	hud.draw_line(p, p + Vector2(arm, 0), accent, 1.5)
+	hud.draw_line(p, p + Vector2(0, arm), accent, 1.5)
+	hud.draw_line(Vector2(e.x, p.y), Vector2(e.x - arm, p.y), accent, 1.5)
+	hud.draw_line(Vector2(e.x, p.y), Vector2(e.x, p.y + arm), accent, 1.5)
+	hud.draw_line(Vector2(p.x, e.y), Vector2(p.x + arm, e.y), accent, 1.5)
+	hud.draw_line(Vector2(p.x, e.y), Vector2(p.x, e.y - arm), accent, 1.5)
+	hud.draw_line(e, e - Vector2(arm, 0), accent, 1.5)
+	hud.draw_line(e, e - Vector2(0, arm), accent, 1.5)
 
 func tactical_overlay(world, vessel: Dictionary) -> void:
 	if vessel.is_empty():
 		return
 	var state: Dictionary = vessel.battle
-	var start := Vector2(12,size.y - 117)
+	var panel_size := Vector2(252, 114)
+	var start := Vector2(12, size.y - panel_size.y - 10)
 	var title_color := CYAN if state.overload <= 0.0 else Color("f8a975")
-	hud.draw_rect(Rect2(start,Vector2(237,106)),Color("081421",0.94))
-	meter(start + Vector2(9,33), vessel.hp / Hulls.MODELS[vessel.kind].hp, Color("7ad0ab"))
-	meter(start + Vector2(9,47), state.armor / Hulls.COMBAT[vessel.kind].armor, Color("e0b981"))
-	meter(start + Vector2(9,61), state.soft_flux / Hulls.capacity(vessel), Color("6faeca"), state.hard_flux / Hulls.capacity(vessel))
+	var panel_rect := Rect2(start, panel_size)
+	hud.draw_rect(panel_rect, Color(0.031, 0.051, 0.082, 0.93))
+	hud.draw_rect(panel_rect, Color(0.329, 0.451, 0.557, 0.30), false, 1.0)
+	draw_hud_brackets(panel_rect, title_color, 8.0)
+	var max_hp := maxf(1.0, float(Hulls.MODELS[vessel.kind].hp))
+	var max_armor := maxf(1.0, float(Hulls.COMBAT[vessel.kind].armor))
+	var max_flux := maxf(1.0, Hulls.capacity(vessel))
+	meter(start + Vector2(10,34), vessel.hp / max_hp, Color("5cd69a"))
+	meter(start + Vector2(10,49), state.armor / max_armor, Color("e9b977"))
+	meter(start + Vector2(10,64), state.soft_flux / max_flux, Color("63d2e4"), state.hard_flux / max_flux)
+	hud_ink(start + Vector2(10,18), "旗舰状态  /  " + ("过载 %.1fs" % state.overload if state.overload > 0.0 else ("主动排散" if state.vent else "战备")), title_color, 12)
+	hud_ink(start + Vector2(10,34), "船体", Color("9ab3c2"), 11)
+	hud_ink(start + Vector2(10,49), "装甲", Color("9ab3c2"), 11)
+	hud_ink(start + Vector2(10,64), "幅能", Color("9ab3c2"), 11)
+	hud_ink(start + Vector2(188,34), "%d/%d" % [ceili(vessel.hp), roundi(max_hp)], Color("dce5e8"), 10)
+	hud_ink(start + Vector2(188,49), "%d%%" % roundi(clampf(state.armor / max_armor, 0.0, 1.0) * 100.0), Color("e9b977"), 10)
+	var flux_pct := roundi(clampf((state.soft_flux + state.hard_flux) / max_flux, 0.0, 1.0) * 100.0)
+	hud_ink(start + Vector2(188,64), "%d%%" % flux_pct, Color("f2f8fa") if state.hard_flux > max_flux * 0.4 else Color("9cdbe6"), 10)
 	if state.soft_flux + state.hard_flux > 0.0:
-		var split := "%d 软 / %d 硬" % [roundi(state.soft_flux),roundi(state.hard_flux)]
+		var split := "%d软/%d硬" % [roundi(state.soft_flux),roundi(state.hard_flux)]
 		var width := get_theme_default_font().get_string_size(split,HORIZONTAL_ALIGNMENT_LEFT,-1,9).x
-		var center := start + Vector2(134.0 - width * 0.5,60.0)
+		var center := start + Vector2(114.0 - width * 0.5,63.0)
 		hud.draw_rect(Rect2(center - Vector2(2,9),Vector2(width + 4,10)), Color("081421",0.82))
 		hud_ink(center,split,Color("e3f2ee"),9)
-	hud_ink(start + Vector2(9,16), "旗舰状态    /    " + ("过载 %.1f 秒" % state.overload if state.overload > 0.0 else ("主动排散" if state.vent else "战备")), title_color, 12)
-	hud_ink(start + Vector2(9,33), "船体", Color("b6c9d3"), 11)
-	hud_ink(start + Vector2(9,47), "装甲", Color("b6c9d3"), 11)
-	hud_ink(start + Vector2(9,61), "幅能", Color("b6c9d3"), 11)
 	for group in range(1,4):
 		var cooldown := 0.0
 		var equipped := false
@@ -968,8 +1034,12 @@ func tactical_overlay(world, vessel: Dictionary) -> void:
 			if vessel.fit.groups[index] == group and not str(vessel.fit.weapons[index]).is_empty():
 				equipped = true
 				cooldown = maxf(cooldown, state.cooldowns[index])
+		var active_grp: bool = state.group == group
+		var pill_rect := Rect2(start + Vector2(10 + (group - 1) * 78, 72), Vector2(74, 17))
+		hud.draw_rect(pill_rect, Color(0.16, 0.13, 0.07, 0.85) if active_grp else Color(0.05, 0.10, 0.16, 0.80))
+		hud.draw_rect(pill_rect, GOLD if active_grp else Color(0.18, 0.30, 0.41, 0.65), false, 1.0)
 		var label := "—" if not equipped else ("%.1fs" % cooldown if cooldown > 0.0 else "就绪")
-		hud_ink(start + Vector2(9 + (group - 1) * 74,79), "%s%s %s" % [group,"自" if vessel.fit.auto[group-1] else "",label], GOLD if state.group == group else Color("88a1b1"), 11)
+		hud_ink(pill_rect.position + Vector2(5, 12), "%s%s %s" % [group,"自" if vessel.fit.auto[group-1] else "",label], GOLD if active_grp else Color("9bb4c4"), 10)
 	var system := Battle.Abilities.profile(vessel)
 	var status := "%.1fs" % state.system_cd if state.system_cd > 0.0 else "就绪"
 	if state.system_time > 0.0:
@@ -977,17 +1047,20 @@ func tactical_overlay(world, vessel: Dictionary) -> void:
 	var uses := ""
 	if system.has("charges"):
 		var remaining := floori(state.get("system_charges",system.charges) + 0.00001)
-		uses = "  %d/%d" % [remaining,system.charges]
+		uses = " %d/%d" % [remaining,system.charges]
 		if remaining == 0 and state.system_cd <= 0.0 and state.system_time <= 0.0:
 			status = "充能中" if system.get("regen",0.0) > 0.0 else "耗尽"
-	var system_line := "F  %s%s · %s" % [system.label,uses,status] if system.effect != "none" else str(system.label)
-	hud_ink(start + Vector2(9,97), system_line, CYAN, 11)
-	var radar := Vector2(size.x-86,88)
-	hud.draw_rect(Rect2(radar - Vector2(76,76),Vector2(152,152)),Color("081421",0.93))
+	var system_line := "F %s%s · %s" % [system.label,uses,status] if system.effect != "none" else str(system.label)
+	hud_ink(start + Vector2(10,105), system_line, CYAN, 11)
+	var radar := Vector2(size.x-86,86)
+	var radar_box := Rect2(radar - Vector2(76,76), Vector2(152,166))
+	hud.draw_rect(radar_box, Color(0.031, 0.051, 0.082, 0.92))
+	hud.draw_rect(radar_box, Color(0.329, 0.451, 0.557, 0.30), false, 1.0)
+	draw_hud_brackets(radar_box, CYAN, 8.0)
 	for ring in [24,49,68]:
-		hud.draw_arc(radar,ring,0,TAU,44,Color("436479",0.67),1,true)
-	hud.draw_line(radar - Vector2(68,0),radar + Vector2(68,0),Color("30465b"))
-	hud.draw_line(radar - Vector2(0,68),radar + Vector2(0,68),Color("30465b"))
+		hud.draw_arc(radar,ring,0,TAU,44,Color("436479",0.58),1,true)
+	hud.draw_line(radar - Vector2(68,0),radar + Vector2(68,0),Color("2b4156"))
+	hud.draw_line(radar - Vector2(0,68),radar + Vector2(0,68),Color("2b4156"))
 	for port_id in world.systems[vessel.system].ports:
 		var station: Dictionary = world.ports[port_id]
 		hud.draw_rect(Rect2(radar + ((Vector2(station.pos)-Vector2(vessel.pos))*0.085).limit_length(65) - Vector2(2,2),Vector2(4,4)), GOLD)
@@ -1007,6 +1080,13 @@ func tactical_overlay(world, vessel: Dictionary) -> void:
 	if not friendly.is_empty():
 		hud.draw_multiline(friendly, CYAN, 3.0)
 	hud.draw_circle(radar,3,Color("d7f7e5"))
+	var leg_y := radar.y + 84.0
+	hud.draw_rect(Rect2(radar.x - 62, leg_y - 6, 5, 5), GOLD)
+	hud_ink(Vector2(radar.x - 54, leg_y), "航站", Color("9ab3c2"), 10)
+	hud.draw_rect(Rect2(radar.x - 16, leg_y - 6, 5, 5), CYAN)
+	hud_ink(Vector2(radar.x - 8, leg_y), "友舰", Color("9ab3c2"), 10)
+	hud.draw_rect(Rect2(radar.x + 28, leg_y - 6, 5, 5), Color("ef8f7b"))
+	hud_ink(Vector2(radar.x + 36, leg_y), "敌舰", Color("9ab3c2"), 10)
 
 func draw_sensor_envelope(vessel: Dictionary, at: Vector2) -> void:
 	if game.flight.sensor_reading.is_empty():
@@ -1018,6 +1098,7 @@ func draw_sensor_envelope(vessel: Dictionary, at: Vector2) -> void:
 
 func _draw() -> void:
 	context_regions.clear()
+	edge_markers.clear()
 	if size.x <= 0 or size.y <= 0:
 		return
 	visible_bodies = 0
@@ -1029,12 +1110,14 @@ func _draw() -> void:
 	var system_index: int = game.current_system()
 	if galaxy:
 		galaxy_map(world, vessel)
+		flush_edge_markers()
 	elif chart_mode:
 		draw_system_chart(world,world.systems[system_index],vessel)
 	elif tactical_open():
 		draw_tactical_map()
 	else:
 		local_map(world, vessel, system_index)
+		flush_edge_markers()
 	for index in range(visible_bodies,body_quads.size()):
 		body_quads[index].hide()
 	draw_rect(Rect2(Vector2(0.5, 0.5), size - Vector2.ONE), Color("385066"), false)

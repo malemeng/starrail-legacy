@@ -1107,7 +1107,7 @@ func combat_ship_loss(ship_id: int, killer: int) -> void:
 	var vessel: Dictionary = ships.get(ship_id, {})
 	if vessel.is_empty():
 		return
-	if vessel.has("defense_port") or rng.randf() >= 0.45 or not disable_ship(vessel):
+	if vessel.has("defense_port") or vessel.has("crisis_unit") or vessel.get("disabled", false) or rng.randf() >= 0.45 or not disable_ship(vessel):
 		destruction(ship_id, killer)
 
 func rescue_port(vessel: Dictionary) -> int:
@@ -1205,6 +1205,7 @@ func destruction(ship_id: int, killer: int = 0) -> void:
 	if int(model.size) > 0:
 		salvage[Industry.Ware.ORDNANCE] += int(model.size)
 	wrecks[wreck_id].stock = salvage
+	Economy.reclaim_destroyed_hull(self, vessel)
 	if killer == player and killed != player:
 		Society.offer(self, "on_battle_victory", {"system": vessel.system})
 	ships.erase(ship_id)

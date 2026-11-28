@@ -697,8 +697,11 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 			return success({"accepted":true})
 		"deliver_freight":
 			var port: Dictionary = world.ports.get(vessel.get("dock",0),{})
-			var paid := FreightNotice.deliver(world,port) if not port.is_empty() else 0
-			return success({"paid":paid}) if paid > 0 else failure("delivery_unavailable")
+			var checked := FreightNotice.delivery_check(world,port)
+			if not checked.ok:
+				return failure("delivery_unavailable",checked.reason)
+			var paid := FreightNotice.deliver(world,port)
+			return success({"paid":paid}) if paid > 0 else failure("delivery_unavailable","交易条件已变化，请重新查看运单。")
 		"marriage_terms":
 			return success(Politics.marriage_terms(world,world.player,integer(args,"target",0,1,2147483647),true))
 		"trade_partners":

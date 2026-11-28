@@ -442,7 +442,8 @@ func ui_flow() -> void:
 	check(fired > 0, "the player can fire the next salvo after the fitted weapon cycles")
 	for index in range(35):
 		Battle.project(world, vessel.system, 1.0 / 60.0)
-	check(not world.ships.has(enemy), "the second projectile destroys the damaged target in the shared world")
+	var casualty: Dictionary = world.ships.get(enemy,{})
+	check(casualty.is_empty() or (casualty.get("disabled",false) and not Battle.available(casualty,vessel.system)), "the second projectile destroys or disables the damaged target")
 	game.tab = "资产"
 	game.refresh()
 	await process_frame

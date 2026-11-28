@@ -102,20 +102,33 @@ static func sample(world, ship: Dictionary) -> void:
 static func status(world, ship: Dictionary) -> String:
 	if ship.captain == 0:
 		return "未任命船长"
+	if ship.get("disabled", false):
+		return "停机待接管"
 	if ship.locked:
 		return "交火锁定"
-	if not str(ship.get("route_hold", "")).is_empty():
-		return str(ship.route_hold)
 	if not ship.get("order_queue", []).is_empty():
 		return "正在执行队列命令 %s" % ship.order_queue[0].kind
 	var job: Dictionary = ship.job
 	if job.get("kind", "") in ["贸易", "站属贸易", "采矿", "站属采矿"]:
 		if not job.has("source"):
 			var retry := int(job.get("retry_day", 0))
-			return "等待选单，第 %d 天起重试" % retry if retry > world.day else "等待调度选单"
+			var reason: String = job.get("wait_reason",ship.get("route_hold",""))
+			var activity := "等单"
+			if job.kind == "采矿":
+				activity = "待售矿石" if ship.cargo[0] > 0 else "寻找矿带和买家"
+			return "%s · %s第 %d 天起重找" % [activity,reason,retry] if retry > world.day else "%s · 等待下次调度" % activity
+		if not str(ship.get("route_hold", "")).is_empty():
+			return str(ship.route_hold)
 		var loading: bool = job.get("phase", 0) == 0
-		var verb := ("前往矿带" if "采矿" in job.kind else "取货") if loading else "交付"
-		return "%s · %s" % [verb, port_name(world, job.get("source" if loading else "target", 0))]
+		var destination: int = job.get("source" if loading else "target", 0)
+		if loading and "采矿" in job.kind and world.ports.has(destination):
+			var region: Dictionary = world.systems[world.ports[destination].system]
+			var working: bool = not ship.layer and ship.dock == 0 and ship.system == world.ports[destination].system and Vector2(ship.pos).distance_to(region.field) <= 10
+			return "%s · %s矿带 · 矿石 %d/%d" % ["正在采矿" if working else "前往矿带", region.name, ship.cargo[0], job.get("quantity", world.cargo_free(ship) + ship.cargo[0])]
+		var verb := "去取货" if loading else ("到港待交付" if ship.dock == destination else "运输中")
+		return "%s · %s" % [verb, port_name(world,destination)]
+	if not str(ship.get("route_hold", "")).is_empty():
+		return str(ship.route_hold)
 	return str(job.get("label", job.get("kind", "未分配任务")))
 
 static func snapshot(world, id: int) -> Dictionary:
@@ -162,6 +175,7 @@ static func snapshot(world, id: int) -> Dictionary:
 		"system":world.systems[ship.system].name, "dock":ship.dock, "port":port_name(world,ship.dock),
 		"position":point(ship.galpos if ship.layer else ship.pos), "layer":"超空间" if ship.layer else "星系内",
 		"status":status(world,ship), "job":job.duplicate(true), "cargo":cargo, "free_space":world.cargo_free(ship),
+		"last_trade":ship.get("last_trade",{}).duplicate(), "first_profitable_trade":ship.get("first_profitable_trade",{}).duplicate(),
 		"ware":world.WARES[ware] if ware in range(world.WARES.size()) else "",
 		"source":port_name(world,job.get("source",0)), "destination":port_name(world,job.get("target",0)),
 		"reservation":ship.get("reservation",{}).duplicate(true), "navigation":navigation(world,ship),

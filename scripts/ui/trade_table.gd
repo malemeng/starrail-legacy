@@ -31,7 +31,7 @@ var submit: Button
 var stocks
 var stock_page := false
 
-func open(screen, initial_kind: String, id: int, illicit: bool, ware: int, security: Dictionary = {}) -> void:
+func open(screen, initial_kind: String, id: int, illicit: bool, ware: int, security: Dictionary = {}, buy_quantity: int = 0) -> void:
 	game = screen
 	world = game.world
 	buyer = world.player
@@ -47,7 +47,9 @@ func open(screen, initial_kind: String, id: int, illicit: bool, ware: int, secur
 	stock_page = not security.is_empty()
 	partners = world.DiplomaticTrade.contacts(world)
 	read_catalog()
-	if quick_ware >= 0 and amount_of(catalog.get("want",[]),"ware",quick_ware) == 0:
+	if quick_ware >= 0 and buy_quantity > 0:
+		quick_count = buy_quantity
+	elif quick_ware >= 0 and amount_of(catalog.get("want",[]),"ware",quick_ware) == 0:
 		quick_buy = amount_of(catalog.get("give",[]),"ware",quick_ware) == 0
 	paint()
 

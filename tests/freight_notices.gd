@@ -91,6 +91,11 @@ func check_offers() -> void:
 	source.stock[ware] = units-1
 	check(Notice.offer(world,source).is_empty(),"an undersupplied exporter cannot promise a full shipment")
 	source.stock[ware] = supplier_stock
+	source.outbound[-1] = {"ware":ware,"qty":Industry.available(source,ware)-(units-1)}
+	ship.cargo[ware] = 1
+	check(not Notice.offer(world,source).is_empty(),"cargo already on board counts toward the shipment when the exporter can supply the remainder")
+	ship.cargo[ware] = 0
+	source.outbound.erase(-1)
 	ship.trade_rules = {"travel":[dest.system]}
 	check(Notice.offer(world,source).is_empty(),"a forbidden destination is not an offered route")
 	ship.erase("trade_rules")
@@ -157,21 +162,17 @@ func visible_text(needle: String) -> bool:
 	return false
 
 func buy_wares(ware: int, units: int) -> bool:
-	var label: Label = game.hud.market_rows[ware]
-	if not await click(label.get_parent(),"交易"):
+	var wallet: int = game.world.active().wallet
+	var cargo: Array = game.world.ride().cargo.duplicate()
+	if not await click(game.body,"采购缺少的"):
 		return false
 	var table = game.trade_table
+	if not check(is_instance_valid(table),"the procurement action opens the trading window"):
+		return false
 	var field: LineEdit = table.find_child("TradeQuantity",true,false)
-	field.grab_focus()
-	field.select_all()
-	for digit in str(units):
-		for pressed in [true,false]:
-			var key := InputEventKey.new()
-			key.keycode = digit.unicode_at(0)
-			key.unicode = key.keycode
-			key.pressed = pressed
-			root.push_input(key,true)
-	await process_frame
+	if not check(table.quick_buy and table.quick_ware == ware and field.text == str(units) and game.world.active().wallet == wallet and game.world.ride().cargo == cargo,
+			"freight purchase opens the right item and outstanding quantity without settling"):
+		return false
 	return await click(table,"确认买入") and await click(table,"关闭")
 
 func settlement_state(world, dest: Dictionary) -> Dictionary:
@@ -179,9 +180,10 @@ func settlement_state(world, dest: Dictionary) -> Dictionary:
 		"stock":dest.stock.duplicate(),"funds":dest.treasury,"profit":dest.operating_profit,
 		"orders":world.contracts.duplicate(true),"ledger":world.campaign.get("financial_days",{}).duplicate(true)}
 
-func rejected_delivery(world, dest: Dictionary, reason: String) -> void:
+func rejected_delivery(world, dest: Dictionary, reason: String, expected_text: String = "") -> void:
 	var before := settlement_state(world,dest)
-	check(Notice.deliver(world,dest)==0 and settlement_state(world,dest)==before,reason)
+	var checked := Notice.delivery_check(world,dest)
+	check(not checked.ok and (expected_text.is_empty() or expected_text in checked.reason) and Notice.deliver(world,dest)==0 and settlement_state(world,dest)==before,reason)
 
 func board_and_delivery() -> void:
 	var world = game.world
@@ -220,10 +222,13 @@ func board_and_delivery() -> void:
 	before.orders = accepted.orders
 	check(accepted==before,"signing has no cash, stock or accounting effect")
 	rejected_delivery(world,dest,"remote delivery cannot debit the buyer or move cargo")
-	var purchase: Dictionary = world.Economy.trade_invoice(world,source,ware,units)
-	if not await buy_wares(ware,units):
+	var on_board := 2
+	check(world.Economy.trade(world,source.id,ware,on_board)==on_board,"stock two units before purchasing the outstanding lot")
+	var stocked := settlement_state(world,dest)
+	var purchase: Dictionary = world.Economy.trade_invoice(world,source,ware,units-on_board)
+	if not await buy_wares(ware,units-on_board):
 		return
-	check(world.active().wallet==before.wallet-purchase.total and world.ride().cargo[ware]==before.cargo[ware]+units,"ordinary cargo purchase fills the manifest at the actual source price")
+	check(world.active().wallet==stocked.wallet-purchase.total and world.ride().cargo[ware]==before.cargo[ware]+units,"ordinary cargo purchase fills only the missing units at the actual source price")
 	var save_path := OS.get_temp_dir().path_join("starrail-freight-%d.dat" % OS.get_process_id())
 	var saved: bool = game.save_game(save_path,true)
 	if saved:
@@ -235,22 +240,30 @@ func board_and_delivery() -> void:
 		return
 	game.set_physics_process(false)
 	dest = world.ports[notice.target]
-	world.berth(world.ride(),dest.id)
-	game.refresh()
+	if not await click(game.dock_view.stage,"货栈") or not await click(game.body,"导航至"):
+		return
+	game.set_speed(3)
+	for frame in 4800:
+		if world.ride().dock == dest.id:
+			break
+		game.flight.step(1.0/15.0)
+	if not check(world.ride().dock==dest.id, "manifest navigation physically crosses systems and docks at the receiver"):
+		return
+	game.set_speed(0)
 	await process_frame
 	if not await click(game.dock_view.stage,"货栈"):
 		return
 	var ship: Dictionary = world.ride()
 	ship.cargo[ware] -= 1
-	rejected_delivery(world,dest,"a missing unit leaves the entire invoice and the job intact")
+	rejected_delivery(world,dest,"a missing unit leaves the entire invoice and the job intact","还缺 1 单位")
 	ship.cargo[ware] += 1
 	var group: int = Industry.STORAGE[ware]
 	var capacity: int = dest.storage_cap[group]
 	dest.storage_cap[group] -= Industry.space(dest,ware) - (units-1)
-	rejected_delivery(world,dest,"insufficient buyer storage cannot produce a partial sale")
+	rejected_delivery(world,dest,"insufficient buyer storage cannot produce a partial sale","仓容还差 1 单位")
 	dest.storage_cap[group] = capacity
 	dest.blockaded = true
-	rejected_delivery(world,dest,"a newly blockaded receiving port cannot settle its outstanding job")
+	rejected_delivery(world,dest,"a newly blockaded receiving port cannot settle its outstanding job","封锁")
 	dest.blockaded = false
 	dest.stock[ware] += 20
 	var seat: Dictionary = world.ports[world.systems[dest.system].ports[0]]
@@ -259,7 +272,10 @@ func board_and_delivery() -> void:
 	var invoice: Dictionary = world.Economy.trade_invoice(world,dest,ware,-units)
 	var funds: int = dest.treasury
 	dest.treasury = invoice.base+int(notice.fee)-1
-	rejected_delivery(world,dest,"even one credit short of the full fee prevents all settlement")
+	rejected_delivery(world,dest,"even one credit short of the full fee prevents all settlement","还差 ¢1")
+	game.refresh()
+	await process_frame
+	check(find_button(game.body,"交货").disabled and visible_text("还差 ¢1"),"cargo market shows the live reason beside the disabled delivery action")
 	dest.treasury = funds
 	check(invoice.units==units and invoice.total!=notice.estimate and invoice.tax==roundi(invoice.base*0.20) and invoice.tax>0,"arrival prices and current sovereign tax differ from the issuer's opening estimate")
 	game.refresh()

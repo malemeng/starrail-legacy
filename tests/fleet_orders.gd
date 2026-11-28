@@ -155,12 +155,20 @@ func verify_lock_boundaries(game, lead: Dictionary) -> void:
 	probe.sensor_reading.clear()
 	probe.radii.clear()
 	probe.step(0.001)
-	expect(260.0 in probe.radii and not probe.sensor_reading.is_empty(),"cold manual flight still initializes sensors before movement")
+	expect(not probe.sensor_reading.is_empty() and lead.locked,"cold manual flight initializes sensors and detects an enemy at close range")
+	lead.locked = false
+	foe.pos = lead.pos + Vector2(0,250)
+	probe.sensor_reading = {"strength":1000.0,"profile":0.0,"burn":9.0}
+	probe.sensor_countdown = 1.0
 	game.waypoint_live = true
 	game.waypoint = Vector2(950,0)
-	probe.radii.clear()
-	probe.step(0.001)
-	expect(260.0 in probe.radii,"active waypoint still checks engagement before flying")
+	game.speed = 3
+	var initial_distance: float = lead.pos.distance_to(game.waypoint)
+	probe.step(1.0/60.0)
+	expect(game.waypoint_live and not lead.locked and game.speed == 3 and lead.pos.distance_to(game.waypoint) < initial_distance, "a visible hostile that has not detected the flagship cannot stall navigation")
+	foe.pos = lead.pos + Vector2(30,0)
+	probe.step(1.0/60.0)
+	expect(lead.locked and not game.waypoint_live and game.speed == 1,"actual engagement interrupts navigation and returns to combat speed")
 
 func verify() -> void:
 	var game = SCENE.instantiate()

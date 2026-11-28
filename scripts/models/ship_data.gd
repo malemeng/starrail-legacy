@@ -32,6 +32,7 @@ static func encode(vessel: Dictionary) -> Dictionary:
 	air_group.assign(fit.wings)
 	data.fit = {"auto":automatic,"caps":fit.caps,"vents":fit.vents,"mounts":mounts,"wings":air_group}
 	data.battle.erase("cooldowns")
+	data.battle.erase("engagement_weapons")
 	return data
 
 static func decode(data: Dictionary, ware_count: int) -> Dictionary:
@@ -98,6 +99,13 @@ static func decode(data: Dictionary, ware_count: int) -> Dictionary:
 	ship.fit = fit
 	var defaults: Dictionary = Hulls.battle_state(kind)
 	for key in defaults:
-		if not ship.battle.has(key) or typeof(ship.battle[key]) != typeof(defaults[key]):
+		if not ship.battle.has(key):
 			return {}
+		var want := typeof(defaults[key])
+		var got := typeof(ship.battle[key])
+		if got != want:
+			if want in [TYPE_FLOAT, TYPE_INT] and got in [TYPE_FLOAT, TYPE_INT]:
+				ship.battle[key] = float(ship.battle[key]) if want == TYPE_FLOAT else int(ship.battle[key])
+			else:
+				return {}
 	return ship

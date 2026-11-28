@@ -18,7 +18,9 @@ var market_rows: Dictionary = {}
 var market_context := Vector2i(-1,-1)
 var market_population: Label
 var market_tax: Label
+var freight_details: VBoxContainer
 var selected_ship_id := 0
+var operating_cards := {}
 var asset_filter := "all"
 var report_open := false
 var diagnostics_open := false
@@ -28,6 +30,7 @@ var report_asset := 0
 var equity = preload("res://scripts/ui/equity_panel.gd").new()
 var dossier = preload("res://scripts/ui/person_dossier.gd").new()
 const UIKit = preload("res://scripts/ui/ui_kit.gd")
+const StationPicker = preload("res://scripts/ui/station_picker.gd")
 var roster_query := ""
 var roster_role := "全部"
 var history_filter := "全部"
@@ -353,8 +356,36 @@ func open_character_menu(target_id: int) -> void:
 	game.entity_menus.present(menu)
 
 func delivery(world, station: Dictionary) -> void:
+	var checked := FreightNotice.delivery_check(world,station)
+	if not checked.ok:
+		result(false,"",checked.reason)
+		return
 	var paid := FreightNotice.deliver(world,station)
-	result(paid > 0,"交货到账 ¢%d（含运费）。" % paid,"交货未完成，请检查货量、收货港仓容、资金和准入。")
+	result(paid > 0,"交货到账 ¢%d（含运费）。" % paid,"交易条件已变化，请重新查看运单。")
+
+func show_freight_details(station: Dictionary, current: Dictionary) -> void:
+	var world = game.world
+	game.clear(freight_details)
+	var target: Dictionary = world.ports.get(current.get("target",0),{})
+	var ware := int(current.get("ware",0))
+	var units := int(current.get("quantity",8))
+	var vessel: Dictionary = world.ride()
+	var loaded := 0 if vessel.is_empty() else int(vessel.cargo[ware])
+	var destination: String = "%s · %s" % [world.systems[target.system].name,target.name] if not target.is_empty() else "已失联"
+	hint(freight_details,"%s %d/%d · 收货港 %s" % [world.WARES[ware],loaded,units,destination])
+	var estimate := int(current.get("estimate", -1))
+	var terms := "签约预计货款 ¢%d · " % estimate if estimate >= 0 else ""
+	hint(freight_details,"%s实际货款按到港收购价结算，另付运费 ¢%d。" % [terms,current.get("fee",0)])
+	if loaded < units and not vessel.is_empty() and FreightNotice.at_market(world,vessel,station):
+		var missing := units - loaded
+		game.button(freight_details,"采购缺少的%s（%d）" % [world.WARES[ware],missing],func():
+			game.open_trade_table("station",station.id,false,ware,missing))
+	if not target.is_empty() and target.id != station.id and loaded >= units:
+		game.button(freight_details,"导航至%s" % target.name,func(): game.navigate_to_station(target.id))
+	var checked := FreightNotice.delivery_check(world,station)
+	if not checked.ok and (station.id == target.get("id",0) or vessel.is_empty() or target.is_empty()):
+		hint(freight_details,checked.reason)
+	game.button(freight_details,"交货",func(): delivery(world,station),checked.ok)
 
 func port(body: Node) -> void:
 	var world = game.world
@@ -392,43 +423,82 @@ func port(body: Node) -> void:
 				beacon.tooltip_text = "预计耗油 %.1f" % game.flight.Hyperspace.fuel_for_distance(Hulls.MODELS[vessel.kind],pos.distance_to(destination.pos))
 				shown += 1
 		elif not vessel.is_empty():
+			var nav_card := UIKit.card(body, UIKit.CYAN, true)
+			var top_nav: HBoxContainer = game.hbox(nav_card)
 			var point := Celestial.gravity_point(world.systems[system_index])
-			game.button(body, "追踪恒星引力点  →", func(): game.set_waypoint(point, "恒星引力点"))
-			for station_id in world.systems[system_index].ports:
-				var station: Dictionary = world.ports[station_id]
-				if station.get("landing_only",false):
-					continue
-				var caption: String = "%s  ·  %s" % [station.name, world.flag_name(station.flag)]
-				game.button(body, caption + "  →", func(): game.track_port(station))
-				if can_target_station(vessel,station,actor.flag):
-					var actions = game.hbox(body)
-					var own_defense: bool = station.owner == world.player
-					var incumbent: int = world.StationAssault.defending_company(world,station)
-					var contested: bool = own_defense and incumbent > 0 and not world.oversees(world.firms.get(incumbent,{}).get("director",0))
-					var siege: Dictionary = station.get("assault",{})
-					var action_label := "攻击本站防务" if own_defense and not contested else ("争夺本站企业产权" if contested else "宣战 / 强占")
-					if not siege.is_empty():
-						action_label = "接收守军投降" if siege.nodes.is_empty() else "锁定武装模块（剩余 %d）" % siege.nodes.size()
-					game.button(actions,action_label,func(): attack(station_id,not siege.is_empty() and siege.contract,own_defense and not contested))
-					if actor.flag == world.NEUTRAL:
-						game.button(actions, "替雇主夺站", func(): attack(station_id, true))
+			UIKit.action_button(top_nav, "追踪恒星引力点 →", func(): game.set_waypoint(point, "恒星引力点"), "primary", true, "", true)
 			var planets := MenuButton.new()
-			planets.text = "行星航点（%d）" % region.planets.size()
+			planets.text = "行星 (%d) ▾" % region.planets.size()
 			planets.flat = false
-			body.add_child(planets)
-			var menu := planets.get_popup()
-			menu.about_to_popup.connect(func():
-				menu.clear()
+			planets.focus_mode = Control.FOCUS_NONE
+			planets.custom_minimum_size.y = 32
+			top_nav.add_child(planets)
+			var pmenu := planets.get_popup()
+			pmenu.about_to_popup.connect(func():
+				pmenu.clear()
 				for index in region.planets.size():
 					var planet: Dictionary = region.planets[index]
 					var distance: float = vessel.pos.distance_to(world.PlanetPorts.point(planet))
-					menu.add_item("%s · %s · %d" % [world.PlanetPorts.caption(world,system_index,index),Celestial.PLANETS[planet.type][0],distance],index*2)
-					menu.add_item("%s · 建站轨道" % planet.name,index*2+1))
-			menu.id_pressed.connect(func(id: int):
+					pmenu.add_item("%s · %s · %d" % [world.PlanetPorts.caption(world,system_index,index),Celestial.PLANETS[planet.type][0],distance],index*2)
+					pmenu.add_item("%s · 建站轨道" % planet.name,index*2+1))
+			pmenu.id_pressed.connect(func(id: int):
 				if id % 2 == 0:
 					game.track_planet(id / 2)
 				else:
 					game.track_construction_orbit(id / 2))
+			for station_id in world.systems[system_index].ports:
+				var station: Dictionary = world.ports[station_id]
+				if station.get("landing_only",false):
+					continue
+				var siege: Dictionary = station.get("assault",{})
+				var is_siege := not siege.is_empty()
+				var st_card := UIKit.card(body, UIKit.DANGER if is_siege else (UIKit.GOLD if station.owner == world.player else Color.TRANSPARENT), true)
+				bind_location_menu(st_card, station_id, system_index)
+				var r1: HBoxContainer = game.hbox(st_card)
+				var st_name: Label = game.title(r1, station.name, 14, UIKit.GOLD if station.owner == world.player else UIKit.INK)
+				st_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				st_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+				st_name.clip_text = true
+				var flag_tone := "danger" if world.hostile(actor.flag, station.flag) else ("ok" if station.flag == actor.flag and actor.flag != world.NEUTRAL else "dim")
+				UIKit.badge(r1, world.flag_name(station.flag), flag_tone)
+				var dist := roundi(Vector2(vessel.pos).distance_to(Vector2(station.pos)))
+				game.title(r1, "%d" % dist, 12, game.DIM)
+				var r2: HBoxContainer = game.hbox(st_card)
+				var mod_label: String = world.MODULES[station.module] if station.module in range(world.MODULES.size()) else "轨道站"
+				var meta_lbl: Label = game.title(r2, "%s · %s" % [mod_label, Economy.market_size_label(station)], 12, game.DIM)
+				meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				meta_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+				meta_lbl.clip_text = true
+				game.button(r2, "导航 →", func(): game.track_port(station)).custom_minimum_size.y = 28
+				if can_target_station(vessel,station,actor.flag):
+					var own_defense: bool = station.owner == world.player
+					var incumbent: int = world.StationAssault.defending_company(world,station)
+					var contested: bool = own_defense and incumbent > 0 and not world.oversees(world.firms.get(incumbent,{}).get("director",0))
+					var action_label := "攻击本站防务" if own_defense and not contested else ("争夺本站企业产权" if contested else "宣战 / 强占")
+					if is_siege:
+						var siege_lbl := "接收守军投降" if siege.nodes.is_empty() else "锁定武装模块 (%d)" % siege.nodes.size()
+						UIKit.action_button(r2, siege_lbl, func(): attack(station_id, siege.contract, own_defense and not contested), "danger")
+					else:
+						var more := MenuButton.new()
+						more.text = "⋯"
+						more.flat = false
+						more.focus_mode = Control.FOCUS_NONE
+						more.custom_minimum_size = Vector2(32, 28)
+						more.tooltip_text = "航站敌对与更多操作"
+						var mpop := more.get_popup()
+						mpop.add_item(action_label, 1)
+						if actor.flag == world.NEUTRAL:
+							mpop.add_item("替雇主夺站", 2)
+						mpop.add_separator()
+						mpop.add_item("航站详情与联络", 3)
+						mpop.id_pressed.connect(func(act: int):
+							if act == 1:
+								attack(station_id, false, own_defense and not contested)
+							elif act == 2:
+								attack(station_id, true)
+							elif act == 3:
+								open_location_menu(station_id, system_index))
+						r2.add_child(more)
 		return
 func chart(body: Node) -> void:
 	var world = game.world
@@ -489,11 +559,26 @@ func update_market_row(ware: int, station: Dictionary, vessel: Dictionary, black
 	var row: Node = market_rows[ware].get_parent()
 	var buy := Economy.price(station,ware,true,game.world.active().origin,black)
 	var sell := Economy.price(station,ware,false,game.world.active().origin,black)
-	var trend := "↑" if buy>Economy.BASE[ware]*1.15 else ("↓" if buy<Economy.BASE[ware]*0.9 else "")
-	row.get_node("PortStock").text = str((station.black if black else station.stock)[ware])
-	row.get_node("ShipCargo").text = str(vessel.cargo[ware])
-	row.get_node("Ask").text = "%d%s"%[buy,trend]
-	row.get_node("Bid").text = str(sell)
+	var base := float(Economy.BASE[ware])
+	var port_qty := int((station.black if black else station.stock)[ware])
+	var ship_qty := int(vessel.cargo[ware])
+	var empty_row := port_qty == 0 and ship_qty == 0
+	var trend := "↑" if buy > base * 1.15 else ("↓" if buy < base * 0.9 else "")
+	var port_lbl: Label = row.get_node("PortStock")
+	var ship_lbl: Label = row.get_node("ShipCargo")
+	var ask_lbl: Label = row.get_node("Ask")
+	var bid_lbl: Label = row.get_node("Bid")
+	port_lbl.text = str(port_qty)
+	ship_lbl.text = str(ship_qty)
+	ask_lbl.text = "%d%s" % [buy, trend]
+	bid_lbl.text = str(sell)
+	market_rows[ware].add_theme_color_override("font_color", UIKit.DIM if empty_row else UIKit.INK)
+	port_lbl.add_theme_color_override("font_color", UIKit.DIM if port_qty == 0 else UIKit.INK)
+	ship_lbl.add_theme_color_override("font_color", UIKit.CYAN if ship_qty > 0 else UIKit.DIM)
+	var ask_col := UIKit.DIM if empty_row else (UIKit.OK if buy < base * 0.9 else (UIKit.WARN if buy > base * 1.15 else UIKit.INK))
+	var bid_col := UIKit.DIM if empty_row else (UIKit.GOLD if sell > base * 1.1 else (UIKit.DIM if sell < base * 0.85 else UIKit.INK))
+	ask_lbl.add_theme_color_override("font_color", ask_col)
+	bid_lbl.add_theme_color_override("font_color", bid_col)
 
 func market(body: Node, station: Dictionary) -> void:
 	var world = game.world
@@ -505,6 +590,7 @@ func market(body: Node, station: Dictionary) -> void:
 		black_market = false
 	market_context = Vector2i(port_id,int(black_market))
 	market_rows.clear()
+	freight_details = null
 	if station.firm != 0:
 		hint(body, "经营商：" + world.firms[station.firm].name)
 	if station.extension >= 0:
@@ -517,20 +603,30 @@ func market(body: Node, station: Dictionary) -> void:
 		hint(body, "施工仓　%s · 剩余 %d 日" % [" · ".join(materials),station.build])
 		game.button(body, "交付建材", func(): result(Economy.donate(world, port_id) > 0, "建材已卸到工地。"))
 		return
+	var current: Dictionary = world.contracts.get(world.player, {})
+	if current.get("type",-1) == 0:
+		heading(body, "运输委托").name = "FreightNotices"
+		freight_details = game.vbox(body)
+		show_freight_details(station,current)
+		game.button(body, "取消当前委托", func(): world.contracts.erase(world.player); game.refresh())
 	if not (Economy.market_open(world,actor,station) if vessel.is_empty() else Economy.allowed(world,vessel,station)):
 		hint(body, "战争或企业禁运导致公开市场关闭。")
 		if not world.is_regular(station):
 			return
-	market_population = game.title(body,market_conditions(station),14,game.DIM,true)
-	market_tax = game.title(body,market_customs(station,black_market),14,game.GOLD,true)
-	game.button(body,"打开交易窗口",func(): game.open_trade_table("station",port_id,black_market))
+	if current.get("type",-1) != 0:
+		show_freight_board(body,station,current)
+	var info_card := UIKit.card(body, UIKit.GOLD if black_market else UIKit.CYAN, true)
+	market_population = game.title(info_card,market_conditions(station),13,game.DIM,true)
+	market_tax = game.title(info_card,market_customs(station,black_market),13,game.GOLD,true)
+	UIKit.action_button(info_card,"打开交易窗口",func(): game.open_trade_table("station",port_id,black_market),"primary",true,"",true)
 	if not vessel.is_empty():
-		var supplies = game.hbox(body)
+		var svc_card := UIKit.card(body, Color.TRANSPARENT, true)
+		var supplies = game.hbox(svc_card)
 		game.button(supplies, "补充燃料", func(): result(Economy.supply(world, false), "补给完成。"), true, true)
 		game.button(supplies, "修理船体", func(): result(Economy.supply(world, true), "维修完成。"), true, true)
 		var crew_lim := Hulls.crew_limits(vessel.kind)
-		var crew_row = game.hbox(body)
-		var crew_lbl = game.title(crew_row, "船员 %d/%d（最低 %d）" % [vessel.crew, crew_lim.y, crew_lim.x], 14, game.INK)
+		var crew_row = game.hbox(svc_card)
+		var crew_lbl = game.title(crew_row, "船员 %d/%d（最低 %d）" % [vessel.crew, crew_lim.y, crew_lim.x], 13, game.INK)
 		crew_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		game.button(crew_row, "招 +5", func():
 			var n := Economy.crew(world, 5)
@@ -539,7 +635,7 @@ func market(body: Node, station: Dictionary) -> void:
 			var n := Economy.crew(world, -5)
 			result(n < 0, "遣散 %d 名船员。" % absi(n), "当前无可遣散船员。"))
 		if regular:
-			var mode_row = game.hbox(body)
+			var mode_row = game.hbox(svc_card)
 			var pub_btn: Button = game.button(mode_row, "公开市场", func(): black_market = false; game.refresh(), true, true)
 			pub_btn.toggle_mode = true
 			pub_btn.button_pressed = not black_market
@@ -547,37 +643,40 @@ func market(body: Node, station: Dictionary) -> void:
 			blk_btn.toggle_mode = true
 			blk_btn.button_pressed = black_market
 		heading(body, "黑 市 交 易" if black_market else "挂 牌 市 场")
-		hint(body,"价格为首件报价（¢）。↑ 高于常价，↓ 低于常价。")
+		hint(body,"价格为首件报价（¢）。绿 ↓ 适合买入，金价适合卖出。")
 		if black_market:
 			hint(body, "黑市免关税并流通违禁品，但会累积走私嫌疑，离港时可能遭遇巡逻队盘查。")
 		var stock: Array = station.black if black_market else station.stock
 		var header: HBoxContainer = game.hbox(body)
-		game.title(header,"",13).custom_minimum_size.x = 26
+		game.title(header,"",13).custom_minimum_size.x = 30
 		var item_header: Label = game.title(header,"商品",13,game.DIM)
 		item_header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		market_figures(header,["站存","船舱","买价","卖价"],true)
 		game.title(header,"",13).custom_minimum_size.x = 54
+		var row_idx := 0
 		for ware in range(world.WARES.size()):
 			if not black_market and ware == 6:
 				continue
 			if black_market and ware < 3 and stock[ware] == 0 and vessel.cargo[ware] == 0:
 				continue
-			var row: HBoxContainer = game.hbox(body)
+			var row_wrap := PanelContainer.new()
+			row_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row_wrap.add_theme_stylebox_override("panel", UIKit.row_style(row_idx % 2 == 0))
+			body.add_child(row_wrap)
+			var row: HBoxContainer = game.hbox(row_wrap)
 			CargoIcons.show_icon(row,"ware",ware,26)
 			var line: Label = game.title(row,world.WARES[ware],14)
 			line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			market_rows[ware] = line
 			market_figures(row,["","","",""],false)
 			update_market_row(ware,station,vessel,black_market)
-			game.button(row,"交易",func(): game.open_trade_table("station",port_id,black_market,ware)).custom_minimum_size.x = 54
-	heading(body, "委 托")
-	var current: Dictionary = world.contracts.get(world.player, {})
-	if current.get("type", -1) == 0:
-		var target: Dictionary = world.ports[current.target]
-		hint(body, "运送 %d 单位%s → %s · %s" % [current.get("quantity",8),world.WARES[current.get("ware",0)],world.systems[target.system].name,target.name])
-		hint(body, "货款按到港收购价结算，另付运费 ¢%d。" % current.get("fee",0))
-		game.button(body, "交货", func(): delivery(world, station), port_id == target.id)
-	elif current.get("type", -1) == 1:
+			var trade_btn: Button = game.button(row,"交易",func(): game.open_trade_table("station",port_id,black_market,ware))
+			trade_btn.custom_minimum_size = Vector2(54, 28)
+			row_idx += 1
+func show_freight_board(body: Node, station: Dictionary, current: Dictionary) -> void:
+	var world = game.world
+	heading(body, "委 托").name = "FreightNotices"
+	if current.get("type", -1) == 1:
 		hint(body, "赏金：击毁任意裂缝掠夺者。")
 	elif not current.is_empty():
 		hint(body, "熄火之前：到炉心转运站的联络处交货。")
@@ -610,6 +709,9 @@ func market_updated(port_id: int, ware: int, black: bool) -> void:
 	var world = game.world
 	var vessel: Dictionary = world.ride()
 	var station: Dictionary = world.ports[port_id]
+	var contract: Dictionary = world.contracts.get(world.player,{})
+	if contract.get("type",-1) == 0 and is_instance_valid(freight_details) and freight_details.is_inside_tree():
+		show_freight_details(station,contract)
 	var channel := bool(market_context.y)
 	if is_instance_valid(market_population):
 		market_population.text = market_conditions(station)
@@ -734,22 +836,41 @@ func person(body: Node) -> void:
 	var world = game.world
 	var actor: Dictionary = world.active()
 	heading(body, actor.name + ("  ·  " + actor.house + "家族" if actor.noble else "  ·  平民"))
-	var top = game.hbox(body)
+	var profile_card := UIKit.card(body, UIKit.GOLD if actor.noble else UIKit.CYAN)
+	var top = game.hbox(profile_card)
 	var face := Portrait.new()
-	face.custom_minimum_size = Vector2(125, 140)
+	face.custom_minimum_size = Vector2(104, 118)
 	face.look = Portrait.for_actor(world,actor)
 	top.add_child(face)
 	var info = game.vbox(top)
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var gender_text := "女" if int(actor.get("gender", 0)) == 1 else "男"
-	hint(info, "%d 岁 · %s · %s" % [Politics.age(world, actor), gender_text, world.ORIGINS[actor.origin]])
-	hint(info, "%s · %s" % [world.TRAITS[actor.trait], world.flag_name(actor.flag)])
+	game.title(info, "%d 岁 · %s · %s" % [Politics.age(world, actor), gender_text, world.ORIGINS[actor.origin]], 13, UIKit.INK)
+	var meta_row: HBoxContainer = game.hbox(info)
+	UIKit.badge(meta_row, world.flag_name(actor.flag), "info")
+	UIKit.badge(meta_row, world.TRAITS[actor.trait], "gold")
+	var house_renown: int = int(world.campaign.houses.get(actor.house, 0))
+	if actor.noble or house_renown > 0:
+		UIKit.badge(meta_row, "威望 %d" % house_renown, "ok")
 	var traits_list: Array = world.Society.trait_labels(actor)
 	if not traits_list.is_empty():
-		hint(info, "特质：" + " · ".join(traits_list))
-	hint(info, "外%d 军%d 管%d 谋%d 学%d 勇%d" % [actor.stats.diplomacy, actor.stats.martial, actor.stats.stewardship, actor.stats.intrigue, actor.stats.learning, actor.stats.prowess])
-	var house_renown: int = int(world.campaign.houses.get(actor.house, 0))
-	hint(info, "压力 %d/400 (崩溃 %d 级) · 家族威望 %d" % [actor.stress, actor.break_level, house_renown])
-	game.button(info,"我的职务与持股",func(): dossier.open(game,actor.id))
+		var tflow := HFlowContainer.new()
+		tflow.add_theme_constant_override("h_separation", 4)
+		tflow.add_theme_constant_override("v_separation", 4)
+		info.add_child(tflow)
+		for tr_name in traits_list:
+			UIKit.badge(tflow, str(tr_name), "dim")
+	UIKit.action_button(info,"我的职务与持股",func(): dossier.open(game,actor.id),"ghost",true,"",true)
+	UIKit.kv_grid(profile_card, [
+		["外交", actor.stats.diplomacy],
+		["军事", actor.stats.martial],
+		["管理", actor.stats.stewardship],
+		["谋略", actor.stats.intrigue],
+		["学识", actor.stats.learning],
+		["勇武", actor.stats.prowess],
+	], 3)
+	var stress_tone := "danger" if actor.stress >= 240 else ("warn" if actor.stress >= 120 else "info")
+	UIKit.meter(profile_card, "压力", float(actor.stress), 400.0, stress_tone, "%d/400 (崩溃%d级)" % [actor.stress, actor.break_level])
 	if actor.stress >= 40:
 		var cope_row: HBoxContainer = game.hbox(body)
 		game.button(cope_row, "宴饮减压 (-65 / ¢40)", func(): result(world.Society.cope_stress(world, "feast"), "宴饮挥霍，压力大幅缓解。", "信用点不足 ¢40。"), actor.wallet >= 40)
@@ -978,6 +1099,8 @@ func ship_location_text(world, owned: Dictionary) -> String:
 	return "在航：%s" % world.systems[owned.system].name
 
 func ship_status_text(world, owned: Dictionary) -> String:
+	if owned.job.get("kind","") in ["贸易", "采矿"] and owned.job.get("automatic",false) and owned.owner != 0:
+		return Economy.Diagnostics.status(world,owned)
 	if owned.has("route_hold"):
 		return "航行待命 · %s" % owned.route_hold
 	var queue: Array = owned.get("order_queue", [])
@@ -992,6 +1115,15 @@ func ship_status_text(world, owned: Dictionary) -> String:
 		return "编队[%s] -> %s" % [role, cmd_name]
 	var behavior: Dictionary = owned.get("default_behavior", owned.job)
 	return "行为：%s" % behavior.get("label", behavior.get("kind", "待命"))
+
+func trade_receipt_text(world, trade: Dictionary) -> String:
+	var origin := Economy.Diagnostics.port_name(world,trade.source)
+	if trade.get("kind", "") == "采矿" and world.ports.has(trade.source):
+		origin = "%s矿带（自采）" % world.systems[world.ports[trade.source].system].name
+	return "第 %d 天已交付 · #%d %s × %d\n%s → %s\n采购 ¢%d · 销售实收 ¢%d · 运费补贴 ¢%d · 耗油 %.1f（折 ¢%d）· 本单毛利 ¢%d" % [
+		trade.day,trade.ship,world.WARES[trade.ware],trade.quantity,
+		origin,Economy.Diagnostics.port_name(world,trade.target),
+		trade.purchase,trade.sales,trade.subsidy,trade.fuel,trade.fuel_cost,trade.profit]
 
 func financial_report(body: Node) -> void:
 	var world = game.world
@@ -1024,6 +1156,16 @@ func financial_report(body: Node) -> void:
 			hint(body,"%s　收入 ¢%d　支出 ¢%d" % [name,line.income,line.expense])
 		if item.type == "station":
 			hint(body,"公开货市成交　售出 ¢%d　收购 ¢%d" % [item.sales,item.purchases])
+		elif item.type == "ship":
+			show_trade_receipts(body, world, world.ships.get(id,{}))
+
+func show_trade_receipts(body: Node, world, ship: Dictionary) -> void:
+	var first: Dictionary = ship.get("first_trade", {})
+	var latest: Dictionary = ship.get("last_trade", {})
+	if not first.is_empty():
+		hint(body, "首笔交付 · " + trade_receipt_text(world,first))
+	if not latest.is_empty() and latest != first:
+		hint(body, "最近交付 · " + trade_receipt_text(world,latest))
 
 func treasury_controls(body: Node, station: Dictionary) -> void:
 	var world = game.world
@@ -1092,6 +1234,7 @@ func ship_diagnostics(body: Node) -> void:
 	hint(body,"船长个人余额　%s" % ("¢%d" % d.captain_wallet if d.captain_wallet != null else "—"))
 	if d.quarterly_salary:
 		hint(body,"每 90 天由 %s 支付船长薪酬 ¢%d" % [d.account,d.quarterly_salary])
+	show_trade_receipts(body, world, world.ships[diagnostic_ship])
 	hint(body,"停靠 %s　｜　燃料 %.1f / 100　｜　港口可供油 %s" % [d.port,d.fuel,str(d.pump_available) if d.pump_available!=null else "—"])
 	if not d.ware.is_empty():
 		hint(body,"%s → %s　%s × %d　已订 %d" % [d.source,d.destination,d.ware,d.job.get("quantity",0),d.reservation.get("qty",0)])
@@ -1190,8 +1333,53 @@ func service_buttons(body: Node, vessel: Dictionary) -> void:
 			var res: Dictionary = world.ConstructionContract.assign_contractor(world, vessel.id)
 			result(res.ok, "工程代理人已开始自动承接轨道工程订单。", str(res.get("reason",""))))
 
+func command_ship(ship_id: int) -> void:
+	var ship: Dictionary = game.world.ships.get(ship_id, {})
+	if ship.is_empty() or not game.world.can_dispatch_service(ship):
+		game.say("这艘船已不在可调度资产中。")
+		return
+	diagnostics_open = false
+	report_open = false
+	equity.mode = ""
+	asset_filter = "all"
+	selected_ship_id = ship_id
+	game.system_chart = false
+	game.tab = "资产"
+	if game.side_collapsed:
+		game.toggle_side_panel()
+	game.refresh()
+	reveal_side_control.call_deferred("CommandShip%d" % ship_id)
+
+func reveal_side_control(node_name: String) -> void:
+	if not is_instance_valid(game.body):
+		return
+	var anchor: Control = game.body.find_child(node_name, true, false)
+	if is_instance_valid(anchor):
+		game.side_panel.get_node("Column/Scroll").ensure_control_visible(anchor)
+
+func retry_caption(ship: Dictionary) -> String:
+	if ship.job.get("kind", "") == "采矿":
+		return "重新找买家" if ship.cargo[0] > 0 else "重新找矿"
+	return "重新找单"
+
+func update_operating_cards() -> void:
+	var world = game.world
+	for ship_id: int in operating_cards:
+		var card: Dictionary = operating_cards[ship_id]
+		var ship: Dictionary = world.ships.get(ship_id,{})
+		if ship.is_empty() or not is_instance_valid(card.location) or not card.location.is_inside_tree():
+			continue
+		card.location.text = "%s · %s · %s" % [Hulls.CLASS_NAMES[Hulls.MODELS[ship.kind].size], ship_location_text(world,ship), ship_status_text(world,ship)]
+		card.receipt.visible = ship.has("last_trade")
+		if card.receipt.visible:
+			card.receipt.text = trade_receipt_text(world,ship.last_trade)
+		card.retry.visible = Economy.can_retry_auto_trade(world,ship)
+		if card.retry.visible:
+			card.retry.text = retry_caption(ship)
+
 func assets(body: Node) -> void:
 	var world = game.world
+	operating_cards.clear()
 	if diagnostics_open:
 		ship_diagnostics(body)
 		return
@@ -1201,9 +1389,13 @@ func assets(body: Node) -> void:
 	if report_open:
 		financial_report(body)
 		return
-	game.button(body,"船队与空间站收支简报",func(): report_open = true; game.refresh())
-	game.button(body,"舰船运行诊断",func(): open_diagnostics())
-	game.button(body,"股权与分红",func(): equity.open(game,"company"))
+	var tools_row := HFlowContainer.new()
+	tools_row.add_theme_constant_override("h_separation", 4)
+	tools_row.add_theme_constant_override("v_separation", 4)
+	body.add_child(tools_row)
+	game.button(tools_row,"船队与空间站收支简报",func(): report_open = true; game.refresh())
+	game.button(tools_row,"舰船运行诊断",func(): open_diagnostics())
+	game.button(tools_row,"股权与分红",func(): equity.open(game,"company"))
 	var actor: Dictionary = world.active()
 	var vessel: Dictionary = world.ride()
 	var flagship_id: int = vessel.get("id", 0)
@@ -1250,6 +1442,12 @@ func assets(body: Node) -> void:
 		UIKit.meter(register, "燃料", float(owned.fuel), 100.0, "warn" if float(owned.fuel) < 25.0 else "info")
 		var loc_lbl: Label = hint(register, "%s · %s · %s" % [Hulls.CLASS_NAMES[Hulls.MODELS[owned.kind].size], ship_location_text(world, owned), ship_status_text(world, owned)])
 		bind_location_menu(loc_lbl, int(owned.get("dock", 0)), int(owned.get("system", -1)))
+		if owned.has("last_trade") or owned.job.get("automatic", false) and world.oversees(owned.owner):
+			var receipt := hint(card_col,trade_receipt_text(world,owned.last_trade) if owned.has("last_trade") else "")
+			receipt.visible = owned.has("last_trade")
+			var retry: Button = game.button(card_col,retry_caption(owned),func(): result(Economy.retry_auto_trade(world,ship_id),"已安排在下次调度时重新搜索。","船舶状态已变化，请查看当前航程。"))
+			retry.visible = Economy.can_retry_auto_trade(world,owned)
+			operating_cards[ship_id] = {"location":loc_lbl,"receipt":receipt,"retry":retry}
 		if owned.captain != 0 and owned.captain != actor.id:
 			var cbtn: Button = game.button(register,"船长：%s" % world.name_of(owned.captain),func(): dossier.open(game,owned.captain))
 			bind_character_menu(cbtn, owned.captain)
@@ -1285,28 +1483,45 @@ func assets(body: Node) -> void:
 			game.refresh())
 		game.button(actions, "登舰接管", func(): result(world.pilot(ship_id), "你已亲自驾驶这艘船。"), world.can_pilot(owned))
 		var expanded := selected_ship_id == ship_id
-		game.button(actions, "收起指挥" if expanded else "指挥 / 编队", func():
+		var command: Button = game.button(actions, "收起指挥" if expanded else "指挥 / 编队", func():
 			selected_ship_id = 0 if expanded else ship_id
 			game.refresh())
+		command.name = "CommandShip%d" % ship_id
 		if not expanded:
 			continue
 		var sub_body := card_col
 		var workers := crew(world, actor, owned)
 		if owned.captain == 0:
-			hint(body, "该船尚未任命船长。同站有闲置人员时可 ¢55 雇佣，或直接 ¢85 招募外派副官。")
-			if not workers.is_empty() and actor.loc != 0 and owned.dock == actor.loc:
-				var assignee = game.choice(body, workers.map(func(candidate): return world.name_of(candidate) + " · 忠诚 %s" % world.people[candidate].loyalty))
-				var quick_hire = game.hbox(body)
+			var available := Economy.player_funds(world, owned)
+			var local_hire: bool = not workers.is_empty() and actor.loc != 0 and owned.dock == actor.loc
+			if owned.owner == actor.id and not owned.has("firm") and Economy.operating_port(world,owned).is_empty():
+				hint(card_col, "雇人、买货使用船主钱包，可用 ¢%d。自动采矿可自行采集货物。" % available)
+			hint(card_col, "同港招募 ¢55，已雇人员可直接派任。外派副官 ¢85。")
+			if not local_hire and available < 85:
+				hint(card_col, "当前没有可就地指派的人选，外派还差 ¢%d。" % (85 - available))
+			elif available < 55:
+				hint(card_col, "招募新船长还差 ¢%d。" % (55 - available))
+			if local_hire:
+				var assignee = game.choice(card_col, workers.map(func(candidate): return world.name_of(candidate) + " · 忠诚 %s" % world.people[candidate].loyalty))
+				var quick_hire := HFlowContainer.new()
+				card_col.add_child(quick_hire)
 				if flagship_id > 0:
 					game.button(quick_hire, "雇佣并护航 (¢55)", func():
 						var cid: int = workers[assignee.selected]
 						var ok := Economy.assign(world, ship_id, cid, "护航", 0, 0) and Economy.assign_role(world, ship_id, flagship_id, "INTERCEPT")
 						result(ok, "已任命船长并加入旗舰护航编队。"))
 				game.button(quick_hire, "雇佣并自动贸易 (¢55)", func():
-					result(Economy.assign(world, ship_id, workers[assignee.selected], "自动贸易", 0, 0), "已任命船长并开始自动贸易。"))
+					result(Economy.assign(world, ship_id, workers[assignee.selected], "自动贸易", 0, 0), "已任命船长并开始自动贸易。", "请检查雇佣费和候选人是否仍在本站待命。"))
+				game.button(quick_hire, "雇佣并自动采矿 (¢55)", func():
+					result(Economy.assign(world, ship_id, workers[assignee.selected], "自动采矿"), "已任命船长并开始自动采矿。", "请检查雇佣费和候选人是否仍在本站待命。"))
 				game.button(quick_hire, "仅任命待命 (¢55)", func():
 					result(Economy.assign(world, ship_id, workers[assignee.selected], "停泊待命", actor.loc, 0), "已任命船长并在本站待命。"))
-			var remote_hire = game.hbox(body)
+			var remote_hire := HFlowContainer.new()
+			card_col.add_child(remote_hire)
+			if owned.owner == actor.id and not owned.has("firm"):
+				for duty: String in ["自动贸易", "自动采矿"]:
+					game.button(remote_hire, "外派副官并%s (¢85)" % duty.trim_prefix("自动"), func():
+						result(Economy.hire_remote_captain(world, ship_id, duty), "外派副官已赴任并开始%s。" % duty, "请检查资金和舰船指派状态。"), available >= 85)
 			if flagship_id > 0:
 				game.button(remote_hire, "外派副官并护航 (¢85)", func():
 					result(Economy.hire_remote_captain(world, ship_id, "护航"), "外派副官已赴任并加入旗舰护航。", "资金不足 ¢85。"))
@@ -1323,14 +1538,14 @@ func assets(body: Node) -> void:
 		if owned.has("next_operating_area"):
 			hint(body,"本单交付后改为 %s · %d 跳" % [world.ports[selected_area.port].name,selected_area.jumps])
 		if not bases.is_empty():
-			var base = game.choice(body,bases.map(func(id): return "母港：" + world.ports[id].name),maxi(0,bases.find(selected_area.port)))
+			var base_pick := StationPicker.create(game, body, bases, selected_area.port, "母港：")
 			var range_row = game.hbox(body)
 			var limits := ["仅本星系"]
 			for jump in range(1,int(Economy.Industry.RULES.operating_area.maximum_jumps)+1):
 				limits.append("%d 跳内" % jump)
 			var radius = game.choice(range_row,limits,selected_area.jumps)
 			game.button(range_row,"设置作业范围",func():
-				result(Economy.OperatingArea.configure(world,ship_id,bases[base.selected],radius.selected),"已更新自动贸易和采矿范围。"))
+				result(Economy.OperatingArea.configure(world,ship_id,base_pick.get_selected_id.call(),radius.selected),"已更新自动贸易和采矿范围。"))
 		var quick_cmd = game.hbox(body)
 		if flagship_id > 0:
 			game.button(quick_cmd, "护航旗舰", func():
@@ -1339,6 +1554,8 @@ func assets(body: Node) -> void:
 			result(Economy.assign(world, ship_id, owned.captain, "自动贸易", 0, 0), "已切换为自动贸易。"))
 		game.button(quick_cmd, "自动采矿", func():
 			result(Economy.assign(world, ship_id, owned.captain, "自动采矿", 0, 0), "已切换为自动采矿。"))
+		game.button(quick_cmd, "自动打捞", func():
+			result(Economy.assign(world, ship_id, owned.captain, "自动打捞", 0, 0), "已切换为自动打捞。"))
 		if actor.loc != 0:
 			game.button(quick_cmd, "停靠本站", func():
 				result(Economy.queue_order(world, ship_id, actor.loc, "dock"), "已下达停靠本站指令。"))
@@ -1358,15 +1575,14 @@ func assets(body: Node) -> void:
 				result(Economy.end_ship_lease(world, ship_id), "已终止租赁并收回飞船。"))
 		if not my_ports.is_empty():
 			var st_row = game.hbox(body)
-			var st_pick = game.choice(st_row, my_ports.map(func(pid): return "母港：" + world.ports[pid].name))
-			st_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			var st_pick := StationPicker.create(game, st_row, my_ports, my_ports[0], "母港：")
 			game.button(st_row, "为该站贸易", func():
-				result(Economy.assign_station_duty(world, ship_id, my_ports[st_pick.selected], "站属贸易"), "已指派为该空间站贸易。"))
+				result(Economy.assign_station_duty(world, ship_id, st_pick.get_selected_id.call(), "站属贸易"), "已指派为该空间站贸易。"))
 			game.button(st_row, "为该站采矿", func():
-				result(Economy.assign_station_duty(world, ship_id, my_ports[st_pick.selected], "站属采矿"), "已指派为该空间站采矿。"))
+				result(Economy.assign_station_duty(world, ship_id, st_pick.get_selected_id.call(), "站属采矿"), "已指派为该空间站采矿。"))
 			if owned.id != actor.ship:
 				game.button(st_row, "过户归属该站", func():
-					result(Economy.transfer_ship_to_station(world, ship_id, my_ports[st_pick.selected], "站属贸易"), "飞船已完全归属该空间站。"))
+					result(Economy.transfer_ship_to_station(world, ship_id, st_pick.get_selected_id.call(), "站属贸易"), "飞船已完全归属该空间站。"))
 		var lease_ports: Array = []
 		for pid in world.ports:
 			var st: Dictionary = world.ports[pid]
@@ -1374,12 +1590,12 @@ func assets(body: Node) -> void:
 				lease_ports.append(pid)
 		if not lease_ports.is_empty() and owned.id != actor.ship:
 			var lease_row = game.hbox(body)
-			var lease_pick = game.choice(lease_row, lease_ports.map(func(pid): return "租赁：%s (¢%d/日)" % [world.ports[pid].name, Economy.lease_daily_rent(world.ports[pid], owned)]))
-			lease_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			var lease_pick := StationPicker.create(game, lease_row, lease_ports, lease_ports[0], "租赁：", func(pid: int):
+				return "¢%d/日" % Economy.lease_daily_rent(world.ports[pid], owned))
 			game.button(lease_row, "租给贸易", func():
-				result(Economy.lease_ship_to_station(world, ship_id, lease_ports[lease_pick.selected], "站属贸易"), "已租赁给该空间站执行贸易。"))
+				result(Economy.lease_ship_to_station(world, ship_id, lease_pick.get_selected_id.call(), "站属贸易"), "已租赁给该空间站执行贸易。"))
 			game.button(lease_row, "租给采矿", func():
-				result(Economy.lease_ship_to_station(world, ship_id, lease_ports[lease_pick.selected], "站属采矿"), "已租赁给该空间站执行采矿。"))
+				result(Economy.lease_ship_to_station(world, ship_id, lease_pick.get_selected_id.call(), "站属采矿"), "已租赁给该空间站执行采矿。"))
 		service_buttons(body, owned)
 		if not my_sites.is_empty():
 			var stops_all := routes([])
@@ -1416,27 +1632,26 @@ func assets(body: Node) -> void:
 		var stops := routes([])
 		if not stops.is_empty():
 			var dock_q = game.hbox(body)
-			var dest_pick = game.choice(dock_q, stops.map(func(stop): return world.ports[stop].name))
-			dest_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			var dest_pick := StationPicker.create(game, dock_q, stops, stops[0], "停靠：")
 			game.button(dock_q, "派往停靠", func():
-				result(Economy.queue_order(world, ship_id, stops[dest_pick.selected], "dock"), "已加入停靠指令队列。"))
-		var kinds := ["贸易","采矿","护航","停泊待命","自动贸易","自动采矿","巡逻"]
+				result(Economy.queue_order(world, ship_id, dest_pick.get_selected_id.call(), "dock"), "已加入停靠指令队列。"))
+		var kinds := ["贸易","采矿","护航","停泊待命","自动贸易","自动采矿","自动打捞","巡逻"]
 		var behavior: Dictionary = owned.get("default_behavior",owned.job)
 		var job_index := kinds.find(behavior.get("label",behavior.get("kind","贸易")))
 		var adv_row = game.hbox(body)
 		game.title(adv_row, "高级行为", 14, game.DIM)
 		var orders = game.choice(adv_row, kinds, maxi(0, job_index))
-		var source = game.choice(body, stops.map(func(stop): return "起点：" + world.ports[stop].name))
-		var target = game.choice(body, stops.map(func(stop): return "终点：" + world.ports[stop].name), mini(1, stops.size() - 1))
+		var source_pick := StationPicker.create(game, body, stops, stops[0] if not stops.is_empty() else 0, "起点：")
+		var target_pick := StationPicker.create(game, body, stops, stops[mini(1, stops.size() - 1)] if not stops.is_empty() else 0, "终点：")
 		var refresh_route_vis := func(idx: int):
 			var chosen: String = kinds[idx]
-			source.visible = chosen in ["贸易", "采矿", "停泊待命", "巡逻"] and not stops.is_empty()
-			target.visible = chosen in ["贸易", "采矿"] and stops.size() > 1
+			source_pick.button.visible = chosen in ["贸易", "采矿", "停泊待命", "巡逻"] and not stops.is_empty()
+			target_pick.button.visible = chosen in ["贸易", "采矿"] and stops.size() > 1
 		refresh_route_vis.call(orders.selected)
 		orders.item_selected.connect(refresh_route_vis)
 		game.button(adv_row, "应用", func():
 			result(Economy.assign(world, ship_id, owned.captain, orders.get_item_text(orders.selected),
-				stops[source.selected] if source.selected >= 0 and not stops.is_empty() else 0, stops[target.selected] if target.selected >= 0 and not stops.is_empty() else 0), "已更新长期默认行为。"))
+				source_pick.get_selected_id.call() if not stops.is_empty() else 0, target_pick.get_selected_id.call() if not stops.is_empty() else 0), "已更新长期默认行为。"))
 	heading(body, "空 间 站  /  企 业")
 	var build = game.choice(body, world.MODULES)
 	game.button(body, "设计轨道工地", func(): StationDesigner.open(game,"foundation",{},build.selected))

@@ -23,6 +23,20 @@ func find_button(parent: Node, caption: String) -> Button:
 			return button
 	return null
 
+func check_command_handoff(game, id: int) -> void:
+	game.hud.asset_filter = "away"
+	game.hud.report_open = true
+	game.hud.diagnostics_open = true
+	game.hud.equity.mode = "company"
+	if not game.side_collapsed:
+		game.toggle_side_panel()
+	var dispatch := find_button(game.dock_view.stage, "给这艘船派活")
+	check(dispatch != null, "the purchase receipt offers to dispatch this ship")
+	if dispatch == null:
+		return
+	dispatch.pressed.emit()
+	check(game.tab == "资产" and not game.side_collapsed and game.hud.selected_ship_id == id and game.body.find_child("CommandShip%d" % id,true,false) != null, "purchase opens the exact ship despite a stale asset filter and subpage")
+
 func test_ship_market(game, port: Dictionary, kind: int) -> void:
 	var world = game.world
 	world.active().wallet = 100000
@@ -41,6 +55,8 @@ func test_ship_market(game, port: Dictionary, kind: int) -> void:
 	if not world.ships.has(id):
 		return
 	var ship: Dictionary = world.ships[id]
+	check_command_handoff(game, id)
+	game.dock_view.open_section("yard")
 	var base := Hulls.capacity(ship)
 	check(Economy.plug_in(world, port.id, id, "buffer", "install") and Hulls.capacity(ship) > base, "fitting a plugin changes the actual ship stats")
 	var intact_quote := Economy.used_ship_sale_quote(world, id, port.id)
@@ -79,11 +95,26 @@ func test_ship_market(game, port: Dictionary, kind: int) -> void:
 	if bought == 0:
 		return
 	var used_ship: Dictionary = world.ships[bought]
+	check_command_handoff(game, bought)
+	var books: Dictionary = Economy.Diagnostics.snapshot(world,bought).books
+	check(books.lines.get("购舰",{}).get("expense") == listing.price,"used purchase appears on this ship's account at the confirmed price")
 	check(is_equal_approx(used_ship.hp, damaged_hp) and world.active().wallet == old_wallet - listing.price, "purchase preserves hull damage and charges exactly the confirmed price")
 	var fault: String = used_ship.plugins.find_key(true)
 	check(Economy.plug_in(world, port.id, bought, fault, "repair") and not used_ship.plugins[fault], "shipyard repairs a damaged plugin")
 	var saved := preload("res://world.gd").new()
 	check(saved.load_state(world.snapshot()) and saved.ships[bought].plugins == used_ship.plugins, "repaired plugins survive save and load")
+	var funds: int = world.active().wallet
+	world.active().wallet = 54
+	game.hud.command_ship(bought)
+	var gap_visible: bool = game.body.find_children("*","Label",true,false).any(func(label): return label.text.contains("招募新船长还差 ¢1"))
+	check(gap_visible and not Economy.hire_remote_captain(world,bought,"自动贸易") and used_ship.captain == 0 and world.active().wallet == 54, "ship short of hiring cash remains available and shows the gap")
+	world.active().wallet = funds
+	game.hud.command_ship(bought)
+	var remote := find_button(game.body, "外派副官并贸易 (¢85)")
+	check(remote != null and not remote.disabled, "restoring funds enables remote dispatch")
+	if remote != null:
+		remote.pressed.emit()
+		check(used_ship.captain > 0 and used_ship.job.get("automatic",false) and used_ship.job.kind == "贸易" and world.active().wallet == funds-85 and not Economy.hire_remote_captain(world,bought,"自动贸易"), "remote hire charges once and dispatches a trader")
 
 func run() -> void:
 	var game = Game.instantiate()

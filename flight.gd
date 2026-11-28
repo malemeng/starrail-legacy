@@ -304,19 +304,33 @@ func salvage() -> void:
 			game.assets_changed()
 			return
 	if vessel.pos.distance_to(system.field) < 95:
-		var moved := mini(Hulls.MODELS[vessel.kind].mine, mini(world.cargo_free(vessel), system.ore))
-		system.ore -= moved
-		vessel.cargo[0] += moved
-		if moved > 0:
-			Economy.record_mining(world, vessel.system, moved)
-		game.say("采得 %d 单位矿石。" % moved)
-		game.update_header()
-		world.combat_event("mine",vessel.pos,vessel.system)
+		mine_field()
 	elif Celestial.survey(world,vessel):
 		game.say(world.chronicle[0][1])
 		game.update_header()
 	else:
 		game.say("靠近矿带、残骸或行星，再按 G。")
+
+func mine_field() -> void:
+	var world = game.world
+	var vessel: Dictionary = world.ride()
+	if vessel.is_empty() or game.galaxy or vessel.dock != 0 or vessel.locked:
+		game.say("请在矿带附近脱离交火后采集。")
+		return
+	var region: Dictionary = world.systems[vessel.system]
+	if vessel.pos.distance_to(region.field) >= 95.0:
+		game.say("请再靠近矿带。")
+		return
+	var moved := mini(Hulls.MODELS[vessel.kind].mine, mini(world.cargo_free(vessel), region.ore))
+	if moved <= 0:
+		game.say("货舱已满，请先腾出仓位。" if world.cargo_free(vessel) == 0 else ("矿带已采空。" if region.ore <= 0 else "本船没有采矿能力。"))
+		return
+	region.ore -= moved
+	vessel.cargo[0] += moved
+	Economy.record_mining(world, vessel.system, moved)
+	world.combat_event("mine", vessel.pos, vessel.system)
+	game.say("采得 %d 单位矿石。" % moved)
+	game.update_header()
 
 func field_repair() -> bool:
 	var world = game.world
@@ -868,6 +882,7 @@ func combat(vessel: Dictionary, delta: float, aiming: bool = false, aim: Vector2
 		entering = threat != 0 and Sensors.npc_contact(world.ships[threat],vessel,float(sensor_reading.get("profile",-1.0)))
 		vessel.locked = entering
 	if entering:
+		game.speed = 1
 		game.waypoint_live = false
 		game.say("敌舰已接近：左键开火，Shift 护盾，V 排散，Tab 下达舰队指令。")
 	Battle.tick(vessel, delta, world)
@@ -955,7 +970,7 @@ func step(delta: float, controls: Vector2 = Vector2.ZERO, shield_held: bool = fa
 	var local_system: int = game.current_system() if not game.galaxy and (airborne or game.watch_ship_id > 0 or game.system_chart or (passenger and not game.viewed_ship().get("layer", false))) else -1
 	var starts := HullContacts.capture(world,local_system) if local_system >= 0 else {}
 	var manual: bool = airborne and not game.waypoint_live
-	var engaged: bool = airborne and not game.galaxy and (game.waypoint_live or sensor_reading.is_empty()) and target(vessel,260.0,true) != 0
+	var engaged: bool = airborne and not game.galaxy and vessel.locked
 	if manual or engaged:
 		game.speed = 1
 	var days_per_second: float = PORT_DAYS_PER_SECOND[game.speed]
@@ -964,7 +979,7 @@ func step(delta: float, controls: Vector2 = Vector2.ZERO, shield_held: bool = fa
 		Battle.ensure_state(vessel)
 		sensor_countdown -= delta
 		vessel.ping = maxf(0.0, vessel.get("ping", 0.0) - delta)
-		if sensor_countdown <= 0.0:
+		if sensor_countdown <= 0.0 or sensor_reading.is_empty():
 			sensor_reading = Sensors.fleet(world, vessel)
 			sensor_countdown = 0.2
 		if not controls.is_zero_approx():

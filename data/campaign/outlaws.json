@@ -4,6 +4,7 @@
     "base_name": "锈锚私掠港", "faith": "裂缝互保誓约",
     "description": "各船长共享锈锚私掠港和货栈。劫掠船往返矿带与港外，优先截击载货船，也会从残骸搬走货物。",
     "fleet": ["hound_d_pirates", "shrike_pirates"], "rebuild_days": 120, "reserve_hulls": 2,
+    "max_fleet": 4, "outpost_max_fleet": 3, "max_outposts": 3, "resurge_days": 90,
     "stand_off": 390, "patrol_radius": 180, "loot_range": 85, "loot_search": 480, "loot_units": 3,
     "cargo_priority": 2.7, "priority_load": 0.35
   },

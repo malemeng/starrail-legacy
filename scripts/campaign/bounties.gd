@@ -79,11 +79,17 @@ static func on_kill(world, victim: Dictionary, killer: int) -> int:
 		var matches_target: bool = int(victim.flag) == target or world.hostile(issuer, int(victim.flag)) and target == world.NEUTRAL
 		if not matches_target:
 			continue
-		var reward := reward_for(bounty, hull)
+		var fac: Dictionary = world.factions[issuer]
+		var treasury := maxi(0, int(fac.get("treasury", 0)))
+		var reward := mini(reward_for(bounty, hull), treasury)
+		if reward <= 0:
+			bounty.expires = world.day
+			continue
+		fac.treasury = treasury - reward
 		world.credit(recipient, reward, victor, "星区悬赏")
 		world.change_faction_trust(issuer,killer,5,"完成星区悬赏")
 		bounty.paid_count = int(bounty.get("paid_count", 0)) + 1
 		total += reward
 		if recipient == world.player:
-			world.event("【自动赏金】%s 发放 ¢%d 悬赏（在%s击毁%s）。" % [world.flag_name(issuer), reward, world.systems[victim.system].name, world.HULLS[victim.kind]])
+			world.event("【自动赏金】%s 国库发放 ¢%d 悬赏（在%s击毁%s）。" % [world.flag_name(issuer), reward, world.systems[victim.system].name, world.HULLS[victim.kind]])
 	return total
