@@ -611,7 +611,7 @@ func show_new_hull(flow: Control, station: Dictionary) -> void:
 				var detail: String = "买断或付 30% 定金锁价分期（每 30 日 3% 融资费），结清后可委派船长并由后人继承。" if quote.ok or quote.can_deposit else quote.reason
 				game.title(spec, "航务局工船 #%d · %s　新造 ¢%d，折旧减 ¢%d。%s" % [vessel.id, world.HULLS[vessel.kind], quote.replacement_price, quote.depreciation, detail], 13, game.DIM, true)
 				var buy_row: HBoxContainer = game.hbox(spec)
-				game.button(buy_row, "付 30% 定金锁价　¢%d" % quote.deposit, func():
+				game.button(buy_row, "付 30%% 定金锁价　¢%d" % quote.deposit, func():
 					game.hud.result(Economy.pay_charter_deposit(world, vessel.id, quote.deposit), "已付定金锁定配舰买断价，剩余尾款可随时分笔还清。", "定金条件或报价已变化，请核对新报价。"), quote.can_deposit)
 				game.button(buy_row, "一次性买断　¢%d" % quote.price, func():
 					game.hud.result(Economy.buyout_charter(world, vessel.id, quote.price), "工船已登记到你名下。", "买断条件或报价已变化，请核对新报价。"), quote.ok)
