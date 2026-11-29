@@ -121,6 +121,7 @@ var mobile_play := OS.has_feature("android")
 var touch_deck: Control
 var mobile_was_docked := false
 const MobileModelAgent = preload("res://scripts/services/mobile_model_agent.gd")
+const LLMProviders = preload("res://scripts/services/llm_providers.gd")
 var mobile_runner: MobileModelAgent
 var mobile_background := false
 var last_mobile_back_frame := -1
@@ -1190,9 +1191,14 @@ func _save_model_profile(cfg: Dictionary) -> void:
 	if model_name.is_empty():
 		return
 	var profiles := _load_model_profiles()
+	var ep_clean := str(cfg.get("api_base", "")).strip_edges()
+	var prov_id := str(cfg.get("provider", "")).strip_edges()
+	if prov_id.is_empty():
+		prov_id = LLMProviders.detect_id(ep_clean)
 	var entry := {
+		"provider": prov_id,
 		"model": model_name,
-		"api_base": str(cfg.get("api_base", "")).strip_edges(),
+		"api_base": ep_clean,
 		"api_key": str(cfg.get("api_key", "")).strip_edges(),
 	}
 	var replaced := false
@@ -1331,25 +1337,77 @@ func _open_smolagents_dialog() -> void:
 	dialog.title = "模型托管配置" if mobile_play else "smolagents 全流程托管配置"
 	dialog.ok_button_text = "取消"
 	var box := VBoxContainer.new()
-	box.custom_minimum_size = Vector2(560, 340)
+	box.custom_minimum_size = Vector2(600, 390)
 	box.add_theme_constant_override("separation", 8)
 	dialog.add_child(box)
+	var providers: Array = LLMProviders.all()
+	var prov_row := hbox(box)
+	title(prov_row, "服务商", 14, DIM).custom_minimum_size.x = 88
+	var prov_opt := OptionButton.new()
+	prov_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for pi in range(providers.size()):
+		prov_opt.add_item(str(providers[pi].get("name", "")), pi)
+	prov_row.add_child(prov_opt)
 	var ep_row := hbox(box)
 	title(ep_row, "API 地址", 14, DIM).custom_minimum_size.x = 88
 	var ep_in := field(ep_row, str(cfg.api_base), 512)
-	if mobile_play:
-		ep_in.placeholder_text = "模型服务地址，含 /v1"
+	ep_in.placeholder_text = "模型服务地址，含 /v1"
 	var mod_row := hbox(box)
 	title(mod_row, "模型名称", 14, DIM).custom_minimum_size.x = 88
 	var mod_in := field(mod_row, str(cfg.model), 160)
-	if mobile_play:
-		mod_in.placeholder_text = "填写服务商提供的模型 ID"
+	mod_in.placeholder_text = "填写或从右侧选择常用模型 ID"
+	var mod_opt := OptionButton.new()
+	mod_opt.custom_minimum_size.x = 190
+	mod_row.add_child(mod_opt)
 	var key_row := hbox(box)
 	title(key_row, "API Key", 14, DIM).custom_minimum_size.x = 88
 	var key_in := field(key_row, str(cfg.api_key), 512)
 	key_in.secret = true
-	if mobile_play:
-		key_in.placeholder_text = "按服务要求填写"
+	key_in.placeholder_text = "按服务要求填写"
+	var refresh_model_presets := func(provider: Dictionary, current_model: String) -> void:
+		mod_opt.clear()
+		var models: Array = provider.get("models", [])
+		mod_opt.visible = not models.is_empty()
+		if models.is_empty():
+			return
+		mod_opt.add_item("常用模型...", 0)
+		var matched_idx := 0
+		for mi in range(models.size()):
+			var mname := str(models[mi])
+			mod_opt.add_item(mname, mi + 1)
+			if mname == current_model:
+				matched_idx = mi + 1
+		mod_opt.select(matched_idx)
+	var apply_provider := func(idx: int, overwrite_fields: bool) -> void:
+		if idx < 0 or idx >= providers.size():
+			return
+		var provider: Dictionary = providers[idx]
+		key_in.placeholder_text = str(provider.get("key_placeholder", "按服务要求填写"))
+		if overwrite_fields and str(provider.get("id", "custom")) != "custom":
+			ep_in.text = str(provider.get("api_base", ""))
+			var def_m := LLMProviders.default_model(provider)
+			if not def_m.is_empty():
+				mod_in.text = def_m
+			if bool(provider.get("local", false)):
+				if key_in.text.strip_edges().is_empty() or LLMProviders.is_local_dummy_key(key_in.text):
+					key_in.text = str(provider.get("default_api_key", ""))
+			elif LLMProviders.is_local_dummy_key(key_in.text):
+				key_in.text = ""
+		refresh_model_presets.call(provider, mod_in.text.strip_edges())
+	var init_prov_id := LLMProviders.detect_id(str(cfg.api_base))
+	var init_idx := LLMProviders.index_of(init_prov_id)
+	prov_opt.select(init_idx)
+	apply_provider.call(init_idx, false)
+	prov_opt.item_selected.connect(func(idx: int):
+		apply_provider.call(idx, true))
+	mod_opt.item_selected.connect(func(idx: int):
+		if idx > 0:
+			mod_in.text = mod_opt.get_item_text(idx))
+	ep_in.text_changed.connect(func(new_text: String):
+		var detected_idx := LLMProviders.index_of(LLMProviders.detect_id(new_text))
+		if prov_opt.selected != detected_idx:
+			prov_opt.select(detected_idx)
+			apply_provider.call(detected_idx, false))
 	var goal_row := hbox(box)
 	title(goal_row, "经营目标", 14, DIM).custom_minimum_size.x = 88
 	var goal_in := field(goal_row, str(cfg.goal), 240)
@@ -1371,26 +1429,34 @@ func _open_smolagents_dialog() -> void:
 	cheat_cb.custom_minimum_size.y = 44
 	cheat_cb.button_pressed = bool(cfg.get("allow_cheats",false))
 	box.add_child(cheat_cb)
-	var instructions := "填写兼容 Chat Completions、支持工具调用的模型服务。局域网电脑模型请填电脑 IP（含 /v1）。启动后会向该服务发送游戏状态；点「托管: 开」即可停止。" if mobile_play else "点击启动后将在后台自动运行 HuggingFace smolagents 并接管操作，无需切换窗口；再次点击顶栏「托管: 开」即可随时收回控制权。"
+	var instructions := "可从上方「服务商」一键填充常见大模型地址与模型，填写 API Key 即可使用。局域网电脑模型请填电脑 IP（含 /v1）。点「托管: 开」可随时停止。" if mobile_play else "可从上方「服务商」一键填充常见大模型地址与推荐模型；点击启动后将在后台自动运行 HuggingFace smolagents 接管操作，再次点击顶栏「托管: 开」可随时收回控制权。"
 	title(box,instructions,12,DIM,true)
 	var profiles := _load_model_profiles()
 	if not profiles.is_empty():
 		var prof_row := hbox(box)
 		title(prof_row, "已保存模型", 13, DIM).custom_minimum_size.x = 88
+		var prof_flow := HFlowContainer.new()
+		prof_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		prof_row.add_child(prof_flow)
 		for prof in profiles:
 			if prof is Dictionary:
 				var pm := str(prof.get("model", ""))
 				var pb := str(prof.get("api_base", ""))
 				var pk := str(prof.get("api_key", ""))
-				UIKit.action_button(prof_row, pm, func():
+				UIKit.action_button(prof_flow, pm, func():
 					ep_in.text = pb
 					mod_in.text = pm
-					key_in.text = pk, "ghost")
+					key_in.text = pk
+					var pidx := LLMProviders.index_of(LLMProviders.detect_id(pb))
+					prov_opt.select(pidx)
+					apply_provider.call(pidx, false), "ghost")
 	var btn_row := hbox(box)
 	UIKit.action_button(btn_row, "保存模型配置", func():
+		var saved_ep := ep_in.text.strip_edges()
 		var saved_cfg := {
+			"provider": LLMProviders.detect_id(saved_ep),
 			"allow_cheats":cheat_cb.button_pressed,
-			"api_base": ep_in.text.strip_edges(),
+			"api_base": saved_ep,
 			"model": mod_in.text.strip_edges(),
 			"api_key": key_in.text.strip_edges(),
 			"goal": goal_in.text.strip_edges(),
@@ -1401,9 +1467,11 @@ func _open_smolagents_dialog() -> void:
 		_save_model_profile(saved_cfg)
 		say("已保存模型配置与预设：" + str(saved_cfg.model)), "ghost")
 	UIKit.action_button(btn_row, "启动全流程托管", func():
+		var next_ep := ep_in.text.strip_edges()
 		var next_cfg := {
+			"provider": LLMProviders.detect_id(next_ep),
 			"allow_cheats":cheat_cb.button_pressed,
-			"api_base": ep_in.text.strip_edges(),
+			"api_base": next_ep,
 			"model": mod_in.text.strip_edges(),
 			"api_key": key_in.text.strip_edges(),
 			"goal": goal_in.text.strip_edges(),
