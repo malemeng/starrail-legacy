@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/campaign_glossary.schema.json",
+  "title": "Starrail Legacy Glossary (data/campaign/glossary.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" }
+  },
+  "additionalProperties": {
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["title", "body"],
+        "properties": {
+          "op": { "enum": ["add", "override"] },
+          "$op": { "enum": ["add", "override"] },
+          "title": { "type": "string", "minLength": 1 },
+          "body": { "type": "string", "minLength": 1 },
+          "links": { "type": "array", "items": { "type": "string" } }
+        },
+        "additionalProperties": true
+      },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/dict_record_patch" }
+    ]
+  }
+}

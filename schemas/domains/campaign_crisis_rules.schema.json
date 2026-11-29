@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/campaign_crisis_rules.schema.json",
+  "title": "Starrail Legacy Crisis Rules (data/campaign/crisis_rules.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    { "type": "object" }
+  ]
+}

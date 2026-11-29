@@ -27,8 +27,9 @@ static func account(world, ship: Dictionary) -> String:
 	var home: Dictionary = world.Economy.operating_port(world, ship)
 	if not home.is_empty():
 		return "%s 运营账户 #%d" % [home.name, home.id]
-	if ship.has("firm"):
-		return "%s 公司账户 #%d" % [world.firms[ship.firm].name,ship.firm]
+	var firm_id: int = int(ship.get("firm", 0))
+	if firm_id > 0 and world.firms.has(firm_id):
+		return "%s 公司账户 #%d" % [world.firms[firm_id].name, firm_id]
 	if ship.has("charter"):
 		return person_name(world,ship.charter.operator)
 	if ship.owner == 0 and world.factions.has(ship.flag):
@@ -153,8 +154,9 @@ static func snapshot(world, id: int) -> Dictionary:
 	var worker: Dictionary = world.people.get(ship.captain,{})
 	var station_title: Dictionary = world.ports.get(ship.get("station_owner",0),{})
 	var title := person_name(world,ship.owner) if ship.owner else str(station_title.get("name",world.flag_name(ship.flag)))
-	if ship.has("firm"):
-		title = "%s #%d" % [world.firms[ship.firm].name,ship.firm]
+	var firm_id: int = int(ship.get("firm", 0))
+	if firm_id > 0 and world.firms.has(firm_id):
+		title = "%s #%d" % [world.firms[firm_id].name, firm_id]
 	elif ship.has("charter"):
 		title = "航务局配舰"
 	var superior: int = world.reports_to(worker) if not worker.is_empty() else 0

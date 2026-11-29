@@ -416,6 +416,7 @@ static func die(world, person_id: int, save_first: bool = true) -> void:
 	for firm_id in world.firms:
 		if world.firms[firm_id].director == person_id:
 			board(world, firm_id)
+	world._prune_dead_executives()
 	if not world.campaign.get("equity_orders",{}).get("orders",{}).is_empty():
 		world.EquityOrders.audit(world)
 	# Generational family memory: living children inherit a portion of strong feuds and alliances
@@ -1766,7 +1767,7 @@ static func npc_autonomous_step(world) -> void:
 		if group.alive and group.leader != 0:
 			leader_ids[group.leader] = true
 	for person_id in world.people.keys():
-		if person_id % 30 != slot or person_id == world.player or person_id == world.regency:
+		if person_id % 30 != slot or world.controls_person(int(person_id)) or person_id == world.regency:
 			continue
 		var actor: Dictionary = world.people[person_id]
 		if not actor.alive or age(world,actor) < 18:
@@ -2048,9 +2049,9 @@ static func advance(world) -> void:
 		for firm_id in world.firms:
 			board(world, firm_id)
 			var firm: Dictionary = world.firms[firm_id]
-			var director: Dictionary = world.people[firm.director]
-			var host: int = world.ports[firm.hq].flag
-			if director.id != world.player:
+			var director: Dictionary = world.people.get(firm.director, {})
+			var host: int = int(world.ports.get(firm.hq, {}).get("flag", world.NEUTRAL))
+			if not director.is_empty() and not world.controls_person(int(director.id)):
 				firm.embargo = world.NEUTRAL
 				for flag in world.factions:
 					if not world.factions[flag].alive:

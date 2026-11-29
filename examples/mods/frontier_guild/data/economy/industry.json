@@ -1,0 +1,14 @@
+{
+  "$schema": "../../../../schemas/domains/economy_industry.schema.json",
+  "wares": [
+    {
+      "id": "frontier_guild.cryo_gel",
+      "name": "低温稳态凝胶",
+      "storage": "liquid",
+      "price": 78
+    }
+  ],
+  "set": {
+    "commodity_market.target_stock": 70
+  }
+}

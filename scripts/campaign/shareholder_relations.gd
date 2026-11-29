@@ -93,3 +93,87 @@ static func weigh_support(world, firm_id: int, voter: Dictionary) -> Dictionary:
 	answer.accepted = true
 	answer.reason = "我愿意把这次的 %d 票投给你，股份和股息仍归我。" % answer.votes
 	return answer
+
+static func coerce_support(world, firm_id: int, voter_id: int) -> Dictionary:
+	var firm: Dictionary = world.firms.get(firm_id, {})
+	var actor: Dictionary = world.active()
+	var voter: Dictionary = world.people.get(voter_id, {})
+	if firm.is_empty() or not world.Equity.adult(world, actor) or int(actor.get("shares", {}).get(firm_id, 0)) <= 0:
+		return {"accepted": false, "reason": "你需要先成为这家公司的成年股东，才能行使投票影响力。"}
+	if voter.is_empty() or voter_id == actor.id or world.oversees(voter_id) or not world.Equity.adult(world, voter) or int(voter.get("shares", {}).get(firm_id, 0)) <= 0:
+		return {"accepted": false, "reason": "目标并非可独立投票的本公司成年股东。"}
+	var hooks: Dictionary = actor.get("hooks", {})
+	var hook: Variant = hooks.get(voter_id, {})
+	if not hook is Dictionary or hook.is_empty() or int(hook.get("expires", -1)) < int(world.day):
+		return {"accepted": false, "reason": "你尚未掌握该股东的有效把柄。"}
+	hooks.erase(voter_id)
+	firm.get_or_add("ballots", {})[voter_id] = actor.id
+	world.Politics.board(world, firm_id)
+	var opinions: Dictionary = voter.get_or_add("opinions", {})
+	opinions[actor.id] = maxi(-100, int(opinions.get(actor.id, 0)) - 20)
+	return {"accepted": true, "reason": "你动用把柄迫使 %s 将 %d 票改投给你。" % [world.name_of(voter_id), int(voter.shares[firm_id])]}
+
+static func evaluate_board(world, firm_id: int) -> Dictionary:
+	var firm: Dictionary = world.firms.get(firm_id, {})
+	if firm.is_empty():
+		return {"recalled": false}
+	var sat: int = int(firm.get("satisfaction", 75))
+	if sat >= 30:
+		return {"recalled": false, "satisfaction": sat}
+	var old_dir: int = int(firm.get("director", 0))
+	var challenger := 0
+	var top_shares := 0
+	for pid: int in world.people:
+		var p: Dictionary = world.people[pid]
+		var s: int = int(p.get("shares", {}).get(firm_id, 0))
+		if pid != old_dir and world.Equity.adult(world, p) and s > top_shares:
+			top_shares = s
+			challenger = pid
+	if challenger == 0:
+		return {"recalled": false, "satisfaction": sat}
+	var challenger_votes := 0
+	var incumbent_votes := 0
+	var ballots: Dictionary = firm.get("ballots", {})
+	for pid: int in world.people:
+		var p: Dictionary = world.people[pid]
+		var s: int = int(p.get("shares", {}).get(firm_id, 0))
+		if s <= 0 or not world.Equity.adult(world, p):
+			continue
+		if pid == old_dir:
+			var target_id: int = int(ballots.get(old_dir, old_dir))
+			var target_p: Dictionary = world.people.get(target_id, {})
+			if not world.Equity.adult(world, target_p) or int(target_p.get("shares", {}).get(firm_id, 0)) <= 0:
+				target_id = old_dir
+			if target_id == challenger:
+				challenger_votes += s
+			elif target_id == old_dir:
+				incumbent_votes += s
+		else:
+			challenger_votes += s
+	if challenger_votes <= incumbent_votes:
+		return {"recalled": false, "satisfaction": sat}
+	var board_ballots: Dictionary = firm.get_or_add("ballots", {})
+	for pid: int in world.people:
+		var p: Dictionary = world.people[pid]
+		if pid != old_dir and world.Equity.adult(world, p) and int(p.get("shares", {}).get(firm_id, 0)) > 0:
+			board_ballots[pid] = challenger
+	world.Politics.board(world, firm_id)
+	var recalled: bool = int(firm.director) != old_dir
+	if recalled:
+		firm["satisfaction"] = 60
+		sat = 60
+	return {"recalled": recalled, "new_director": int(firm.director), "satisfaction": sat}
+
+static func recover_satisfaction(world, firm_id: int) -> int:
+	var firm: Dictionary = world.firms.get(firm_id, {})
+	if firm.is_empty():
+		return 0
+	var sat: int = int(firm.get("satisfaction", 75))
+	var paid_recently: bool = int(firm.get("last_dividend_day", 0)) > 0 and int(world.day) - int(firm.get("last_dividend_day", 0)) <= 15
+	if int(firm.get("operating_profit", 0)) > 0 or paid_recently:
+		var gain: int = (1 if int(firm.get("operating_profit", 0)) > 0 else 0) + (1 if paid_recently else 0)
+		sat = mini(100, sat + gain)
+	elif not world.oversees(int(firm.get("director", 0))) and int(firm.get("treasury", 0)) < 500:
+		sat = maxi(0, sat - 2)
+	firm["satisfaction"] = sat
+	return sat

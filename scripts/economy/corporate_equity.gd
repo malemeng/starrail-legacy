@@ -58,7 +58,7 @@ static func update_operator(world, site: Dictionary) -> void:
 static func affiliate(world, station_id: int, firm_id: int) -> bool:
 	var site: Dictionary = world.ports.get(station_id,{})
 	var firm: Dictionary = world.firms.get(firm_id,{})
-	if site.is_empty() or firm.is_empty() or site.firm != 0 or site.build > 0 or site.owner != world.player or firm.director != world.player:
+	if site.is_empty() or firm.is_empty() or site.firm != 0 or site.build > 0 or not world.oversees(int(site.get("owner", 0))) or not world.oversees(int(firm.get("director", 0))):
 		return false
 	world.StationEquity.set_operator(world,site,firm_id)
 	return true
@@ -125,6 +125,12 @@ static func overview(world, firm_id: int) -> Dictionary:
 			var outstanding: int = table.total-int(table.get("treasury_units",0))
 			value += int(table.company_units)*int(world.StationEquity.net_assets(site))/maxi(1,outstanding)
 			market_value += int(table.company_units)*int(world.StationEquity.valuation(site))/maxi(1,outstanding)
+	var bond_debt := 0
+	for bond in firm.get("bonds", []):
+		if bond is Dictionary:
+			bond_debt += maxi(0, int(bond.get("principal", 0)))
+	value = maxi(0, value - bond_debt)
+	market_value = maxi(0, market_value - bond_debt)
 	var pe := int(_rules().equity.get("pe_multiple",15))
 	var floor_pct := int(_rules().equity.get("min_pb_percent",50))
 	market_value = maxi(value * floor_pct / 100, market_value + int(firm.get("operating_profit",0)) * pe)
@@ -226,6 +232,32 @@ static func valid(data: Dictionary) -> bool:
 			if not data.people.has(holder) or not data.people.has(firm.ballots[holder]):
 				return false
 		totals[id] = firm.treasury_shares
+		if firm.has("pledges"):
+			if not firm.pledges is Array:
+				return false
+			for pledge in firm.pledges:
+				if not pledge is Dictionary or not pledge.get("id") is int or not pledge.get("person_id") is int or not data.people.has(pledge.person_id):
+					return false
+				if not pledge.get("shares") is int or pledge.shares <= 0 or pledge.shares > 2147483647 or not pledge.get("loan") is int or pledge.loan <= 0 or not pledge.get("due_day") is int or not pledge.get("margin_price") is int or pledge.margin_price < 0:
+					return false
+				if pledge.has("interest_pct") and (not pledge.interest_pct is int or pledge.interest_pct < 0):
+					return false
+				if pledge.has("repay") and (not pledge.repay is int or pledge.repay < pledge.loan):
+					return false
+				totals[id] += pledge.shares
+		if firm.has("parent_firm"):
+			if not firm.parent_firm is int or (firm.parent_firm != 0 and (firm.parent_firm == id or not data.firms.has(firm.parent_firm))):
+				return false
+			var seen := {id: true}
+			var cur: int = firm.parent_firm
+			while cur != 0:
+				if seen.has(cur) or not data.firms.has(cur) or not (data.firms[cur] is Dictionary):
+					return false
+				seen[cur] = true
+				var next_parent: Variant = data.firms[cur].get("parent_firm", 0)
+				if not next_parent is int:
+					return false
+				cur = next_parent
 	for person in data.people.values():
 		if not person is Dictionary or not person.get("shares") is Dictionary:
 			return false

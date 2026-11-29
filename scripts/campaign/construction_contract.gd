@@ -187,7 +187,7 @@ static func _settle_contractor_fee(world, vessel: Dictionary, site: Dictionary, 
 	var net := paid - wages
 	if world.ports.has(vessel.get("station_owner", 0)):
 		world.Treasury.post(world, world.ports[vessel.station_owner], net, "工程承包收入", false)
-	elif vessel.has("firm") and world.firms.has(int(vessel.firm)):
+	elif int(vessel.get("firm", 0)) > 0 and world.firms.has(int(vessel.firm)):
 		var firm: Dictionary = world.firms[int(vessel.firm)]
 		firm.treasury = int(firm.treasury) + net
 		firm.revenue = int(firm.get("revenue", 0)) + net

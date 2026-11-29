@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_planet_ports.schema.json",
+  "settlement": {
+    "op": "patch",
+    "set": {
+      "population": 135
+    }
+  }
+}

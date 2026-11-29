@@ -66,7 +66,9 @@ static func deploy_modules(world, site: Dictionary, threat_position: Vector2) ->
 		gun.module_outline = Armament.module_outline(part)
 		gun.mount_offsets = Armament.mount_offsets(part)
 		gun.fit = Armament.fitting(site,i)
-		gun.hp *= readiness
+		var fortress: bool = int(site.get("firm", 0)) > 0 and str(site.get("company_policy", "balanced")) == "fortress"
+		var policy_hull_mult: float = 1.25 if fortress else 1.0
+		gun.hp *= readiness * policy_hull_mult
 		gun.battle.armor *= minf(1.0,float(damage.get("armor",1.0)) + repair)
 		if elapsed == 0:
 			gun.battle.hard_flux = float(damage.get("hard_flux",0.0))

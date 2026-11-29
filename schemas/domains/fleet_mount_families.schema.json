@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/fleet_mount_families.schema.json",
+  "title": "Starrail Legacy Mount Families (data/fleet/mount_families.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" }
+  },
+  "additionalProperties": {
+    "oneOf": [
+      { "$ref": "#/$defs/mount_family_record" },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/dict_record_patch" }
+    ]
+  },
+  "$defs": {
+    "mount_family_record": {
+      "type": "object",
+      "required": ["label", "accepts"],
+      "properties": {
+        "op": { "enum": ["add", "override"] },
+        "$op": { "enum": ["add", "override"] },
+        "source": { "type": "string" },
+        "label": { "type": "string", "minLength": 1 },
+        "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6,8}$" },
+        "accepts": {
+          "type": "array",
+          "items": { "enum": ["ballistic", "energy", "missile", "builtin"] }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

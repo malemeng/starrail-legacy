@@ -38,11 +38,66 @@ static func profile(site: Dictionary, index: int) -> int:
 		return Hulls.kind_for_reference("enforcer")
 	return Hulls.kind_for_reference(String(spec.hull))
 
+static func _solid_armor_pixel(im: Image, px: int, py: int) -> bool:
+	var w := im.get_width()
+	var h := im.get_height()
+	if px < 2 or py < 2 or px >= w - 2 or py >= h - 2:
+		return false
+	if im.get_pixel(px, py).a < 0.85:
+		return false
+	for dy in [-1, 0, 1]:
+		for dx in [-1, 0, 1]:
+			if im.get_pixel(px + dx, py + dy).a < 0.6:
+				return false
+	return true
+
+static func _snap_to_station_hull(im: Image, part: Dictionary, off: Vector2) -> Vector2:
+	var st_size: Vector2 = Vector2(part.get("station_size", Vector2.ZERO))
+	if st_size.x <= 0.0 or st_size.y <= 0.0:
+		return off
+	var center: Vector2 = Vector2(part.get("center", Vector2.ZERO))
+	var w := im.get_width()
+	var h := im.get_height()
+	var uv: Vector2 = (center + off) / st_size + Vector2(0.5, 0.5)
+	var px := clampi(roundi(uv.x * float(w)), 0, w - 1)
+	var py := clampi(roundi(uv.y * float(h)), 0, h - 1)
+	if _solid_armor_pixel(im, px, py):
+		return off
+	var best := Vector2i(-1, -1)
+	var best_d := 1e12
+	var max_r := maxi(w, h)
+	for r in range(1, max_r):
+		var found := false
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dy) != r:
+					continue
+				var nx := px + dx
+				var ny := py + dy
+				if _solid_armor_pixel(im, nx, ny):
+					var d := float(dx * dx + dy * dy)
+					if d < best_d:
+						best_d = d
+						best = Vector2i(nx, ny)
+						found = true
+		if found:
+			break
+	if best.x < 0:
+		return off
+	var snapped_uv := Vector2((float(best.x) + 0.5) / float(w), (float(best.y) + 0.5) / float(h))
+	return (snapped_uv - Vector2(0.5, 0.5)) * st_size - center
+
 static func mount_offsets(part: Dictionary) -> PackedVector2Array:
 	var key: String = "core" if String(part.get("role", "core")) == "core" else "defense"
+	var im: Image = null
+	if part.has("station_model") and part.has("station_size"):
+		im = Art.station_image(String(part.station_model), int(part.get("level", 1)), Color.WHITE)
 	var points := PackedVector2Array()
 	for pixel in ContentRegistry.get_data("economy.station_mounts", {})[key]:
-		points.append(((Vector2(pixel[0], pixel[1]) + Vector2(0.5, 0.5)) / 80.0 - Vector2(0.5, 0.5)) * Vector2(part.size))
+		var off := ((Vector2(pixel[0], pixel[1]) + Vector2(0.5, 0.5)) / 80.0 - Vector2(0.5, 0.5)) * Vector2(part.size)
+		if im != null:
+			off = _snap_to_station_hull(im, part, off)
+		points.append(off)
 	return points
 
 static func module_outline(part: Dictionary) -> PackedVector2Array:

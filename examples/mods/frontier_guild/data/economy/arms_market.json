@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schemas/domains/economy_arms_market.schema.json",
+  "append": {
+    "standard": ["frontier_guild.arc_repeater"]
+  },
+  "set": {
+    "refresh_days": 14
+  }
+}

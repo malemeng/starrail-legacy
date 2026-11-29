@@ -5,7 +5,7 @@ const Security = preload("res://scripts/economy/merchant_security.gd")
 
 static func automatic(ship: Dictionary) -> bool:
 	var job: Dictionary = ship.get("job",{})
-	return ship.get("order_queue",[]).is_empty() and job.get("kind","") in ["贸易","采矿","站属贸易","站属采矿"] and ((ship.owner == 0 and not ship.has("firm")) or job.get("automatic",false) or ship.get("fleet_role","") == "MIMIC" and not ship.get("default_behavior",{}).has("source"))
+	return ship.get("order_queue",[]).is_empty() and job.get("kind","") in ["贸易","采矿","站属贸易","站属采矿"] and ((ship.owner == 0 and int(ship.get("firm", 0)) <= 0) or job.get("automatic",false) or ship.get("fleet_role","") == "MIMIC" and not ship.get("default_behavior",{}).has("source"))
 
 static func settings(world, ship: Dictionary) -> Dictionary:
 	var saved: Dictionary = ship.get("operating_area",{})

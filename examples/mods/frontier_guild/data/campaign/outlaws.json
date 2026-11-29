@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_outlaws.schema.json",
+  "rift_pirates": {
+    "op": "patch",
+    "set": {
+      "patrol_radius": 260
+    }
+  }
+}

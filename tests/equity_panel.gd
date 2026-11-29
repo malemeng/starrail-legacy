@@ -211,7 +211,7 @@ func run() -> void:
 		finish()
 		return
 	check(game.trade_table.stock_page and game.trade_table.stocks.asset==company and contains_text("市场卖单") and contains_text("市场买单"),"the registry opens both sides of the exchange inside the regular trade window")
-	if not await close_trade() or not await click(holder_action(chief,"人物档案")):
+	if not await close_trade() or not await click(find_button(game.body,"高管与董事会")) or not await click(holder_action(chief,"人物档案")):
 		finish()
 		return
 	check(game.hud.dossier.person_id == chief and contains_text(firm.name + "董事长"),"the registered asset points to the named director's actual dossier")
@@ -280,7 +280,7 @@ func run() -> void:
 			break
 	await click(vote)
 	check(world.firms[company].ballots.get(world.player,0) == chief,"the chosen director receives the real shareholder ballot")
-	if not await click(find_button(game.body,site.name+"　公司")):
+	if not await click(find_button(game.body,"站点与产业")) or not await click(find_button(game.body,site.name+"　公司")):
 		finish()
 		return
 	if not check(game.hud.equity.mode == "station" and game.hud.equity.target_id == site.id,"the disclosed branch opens the requested station"):
@@ -309,14 +309,14 @@ func run() -> void:
 	check(table.people.get(world.player,0) == 5 and table.company_units == retained and world.active().wallet == before.player_wallet-5*unit and firm.treasury == before.company_treasury+5*unit and signer.wallet+world.EquityOrders.escrow_for(world,chief) == before.chief_wallet+before.chief_escrow,"the parent receives proceeds for five subsidiary shares and the director's personal assets including published bid escrow stay separate")
 	check(contains_text("公司 7 股") and contains_text("%.2f%%" % indirect),"direct shares and the exact indirect percentage through the real issued and circulating capital are displayed together")
 	await capture("starrail-equity.png")
-	if not await click(find_button(game.body,world.firms[company].name+"　持有本站")):
+	if not await click(find_button(game.body,world.firms[company].name+"　持有本站")) or not await click(find_button(game.body,"站点与产业")):
 		finish()
 		return
 	check(game.hud.equity.mode == "company" and game.hud.equity.target_id == company and find_button(game.body,site.name+"　公司 %d 股 · 你直接 5 股" % retained) != null,"the parent company page shows the same settled branch register")
 	await capture("starrail-equity-board.png")
 	var chief_votes: int = world.Equity.supporters(world,company).get(chief,0)
 	var election := balances(world,company,chief,site)
-	if not await click(holder_action(chief,"争取董事会支持")):
+	if not await click(find_button(game.body,"高管与董事会")) or not await click(holder_action(chief,"争取董事会支持")):
 		finish()
 		return
 	check(contains_text("把票留给自己") and world.firms[company].director==chief and balances(world,company,chief,site)==election,"an incumbent can decline to support the player's board candidacy")
@@ -335,7 +335,16 @@ func run() -> void:
 		finish()
 		return
 	check(world.firms[company].director == world.player and world.firms[company].ballots[chief] == world.player and balances(world,company,chief,site)==election,"the shareholder can later back the player and retain his shares, dividends and wallet")
-	if not await click(find_button(game.body,"股本、发行与法律")):
+	if not await click(find_button(game.body,"总览与财报")):
+		finish()
+		return
+	var auto_div_btn := find_button(game.body,"自动分红")
+	check(auto_div_btn != null,"company overview exposes auto_dividend toggle when director")
+	if auto_div_btn != null and await click(auto_div_btn):
+		check(not bool(world.firms[company].policies.get("auto_dividend",true)),"clicking auto_dividend toggle flips auto_dividend to false")
+		if await click(find_button(game.body,"自动分红")):
+			check(bool(world.firms[company].policies.get("auto_dividend",false)),"clicking auto_dividend toggle again restores true")
+	if not await click(find_button(game.body,"资本与商业战")):
 		finish()
 		return
 	var issue: Dictionary = world.Capital.overview(world,"company",company)
@@ -344,6 +353,7 @@ func run() -> void:
 	if not await fill_proposal(2,issue.minimum_price) or not await click(find_button(game.body,"授权发行新股")):
 		finish()
 		return
+	check(contains_text("发行人已签署公开认购"),"Tab 4 displays capital_message immediately after authorizing an offer")
 	var offer: Dictionary = world.Capital.overview(world,"company",company).offer
 	if not check(offer.get("remaining",0)==2 and firm.issued==issue.issued and world.active().shares.get(company,0)==issue.owned,"authorizing an offer does not create any share until an investor subscribes"):
 		finish()
@@ -363,7 +373,7 @@ func run() -> void:
 		finish()
 		return
 	check(world.Capital.overview(world,"company",company).offer.is_empty() and firm.issued==issue.issued+1,"withdrawing the unused authorization preserves subscribed capital")
-	if not await click(find_button(game.body,"返回股东名册")) or not await click(find_button(game.body,"进入股票市场")) or not await click(find_button(game.trade_table,"挂牌出售")):
+	if not await click(find_button(game.body,"高管与董事会")) or not await click(find_button(game.body,"进入股票市场")) or not await click(find_button(game.trade_table,"挂牌出售")):
 		finish()
 		return
 	var prior_shares: int = world.active().shares[company]

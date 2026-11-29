@@ -17,6 +17,10 @@ const StationEquity = preload("res://scripts/economy/station_equity.gd")
 const Politics = preload("res://politics.gd")
 const WarPeace = preload("res://scripts/campaign/war_peace.gd")
 const CompanyWars = preload("res://scripts/campaign/company_wars.gd")
+const Executives = preload("res://scripts/campaign/corporate_executives.gd")
+const CompanyOps = preload("res://scripts/campaign/company_operations.gd")
+const CorporateFinance = preload("res://scripts/economy/corporate_finance.gd")
+const CompanyAI = preload("res://scripts/campaign/company_ai.gd")
 const Hulls = preload("res://hull_catalog.gd")
 const Frontier = preload("res://frontier.gd")
 const Celestial = preload("res://celestial.gd")
@@ -274,6 +278,7 @@ func outfit(ship_id: int, input: Variant) -> bool:
 		vessel.battle.group = vessel.fit.groups[0]
 	return true
 var firms: Dictionary = {}
+var arena_actors: Dictionary = {}
 var day := 0
 var player := 0
 var next_id := 1
@@ -611,7 +616,9 @@ func new_game(options: Dictionary) -> bool:
 	combat_events.clear()
 	combat_serial = 0
 	firms.clear()
+	arena_actors.clear()
 	campaign = Society.initial_state()
+	CompanyWars.ensure_state(self)
 	rng.seed = hash(str(options.seed))
 	var chart_points := Celestial.core_chart(str(options.seed), count)
 	var letters: Array = Society.rules.systems
@@ -884,7 +891,9 @@ func incorporate(label: String, founder: int, site: int, assign_site: bool = tru
 		return 0
 	var firm_id := uid()
 	firms[firm_id] = {"name":label.strip_edges().left(20),"director":founder,"hq":site,"flag":NEUTRAL,"embargo":NEUTRAL,"revenue":0,
-		"issued":units,"treasury_shares":0,"par_value":par,"paid_in_capital":contributed+paid,"ballots":{},"treasury":paid,"operating_profit":0}
+		"issued":units,"treasury_shares":0,"par_value":par,"paid_in_capital":contributed+paid,"ballots":{},"treasury":paid,"operating_profit":0,
+		"executives":{},"policies":{"autopilot":false,"risk":"balanced","min_cash":1000,"auto_dividend":true},"satisfaction":75,
+		"bonds":[],"pledges":[],"exec_alerts":[],"last_briefing":"","parent_firm":0}
 	credit(founder,-paid)
 	people[founder].shares[firm_id] = units
 	if not vessel.is_empty():
@@ -940,6 +949,21 @@ func oversees(owner: int, actor_id: int = 0) -> bool:
 	var actor := player if actor_id == 0 else actor_id
 	return owner != 0 and (owner == actor or (regency == owner and actor == regent))
 
+func is_arena_actor(person_id: int) -> bool:
+	if person_id <= 0:
+		return false
+	if arena_actors.has(person_id):
+		return true
+	var slots: Variant = campaign.get("arena_slots", [])
+	if slots is Array:
+		for s in slots:
+			if s is Dictionary and int(s.get("actor_id", 0)) == person_id:
+				return true
+	return false
+
+func controls_person(person_id: int) -> bool:
+	return oversees(person_id) or is_arena_actor(person_id)
+
 func ship_principal(vessel: Dictionary) -> int:
 	return firms.get(vessel.get("firm",0),{}).get("director",vessel.get("owner",0))
 
@@ -951,7 +975,7 @@ func can_dispatch_service(vessel: Dictionary, actor_id: int = 0) -> bool:
 
 func reports_to(person: Dictionary) -> int:
 	var vessel: Dictionary = ships.get(person.get("ship",0),{})
-	if vessel.has("firm") and vessel.captain == person.id:
+	if int(vessel.get("firm", 0)) > 0 and vessel.captain == person.id:
 		var director := ship_principal(vessel)
 		if director != person.id:
 			return director
@@ -1073,6 +1097,17 @@ func credit(person_id: int, amount: int, asset: Dictionary = {}, category: Strin
 		if not asset.is_empty():
 			Finances.record(self,person_id,asset,category,amount)
 
+func _prune_dead_executives() -> void:
+	for fid in firms:
+		var firm: Dictionary = firms[fid]
+		var execs: Variant = firm.get("executives", null)
+		if not execs is Dictionary:
+			continue
+		for role in execs.keys():
+			var pid := int(execs[role])
+			if not people.has(pid) or not bool(people[pid].get("alive", false)):
+				execs.erase(role)
+
 func tick(days: int = 1, first_day_motion: Dictionary = {}) -> void:
 	for step in range(days):
 		if succession or attention:
@@ -1102,10 +1137,15 @@ func tick(days: int = 1, first_day_motion: Dictionary = {}) -> void:
 			if current_port != 0:
 				market_updated.emit(current_port, -1, false)
 		CompanyWars.daily(self)
+		Executives.daily(self)
+		CorporateFinance.daily(self)
 		if day % 30 == 0:
 			Politics.advance(self)
+			_prune_dead_executives()
 			Society.advance(self)
 		Dividends.monthly(self)
+		CompanyOps.daily(self)
+		CompanyAI.daily(self)
 		if day % 90 == 0:
 			for wreck_id in wrecks.keys():
 				if day - wrecks[wreck_id].at > 360:
@@ -1171,10 +1211,11 @@ func board_ship(ship_id: int) -> bool:
 			people[passenger].erase("transit_ship")
 			people[passenger].erase("travel_dest")
 			people[passenger].loc = 0
-	for key in ["disabled", "firm", "charter", "station_owner", "construction_contract", "passengers", "organization", "organization_branch", "engaged_by", "blockade_owner"]:
+	for key in ["disabled", "firm", "privateer_firm", "company_mode", "charter", "station_owner", "construction_contract", "passengers", "organization", "organization_branch", "engaged_by", "blockade_owner"]:
 		vessel.erase(key)
 	vessel.owner = player
 	vessel.captain = 0
+	Economy.clear_assignments(self, vessel)
 	vessel.flag = flagship.flag
 	vessel.raid = -1
 	vessel.hp = maxf(1.0, Hulls.MODELS[vessel.kind].hp * 0.25)
@@ -1222,6 +1263,7 @@ func destruction(ship_id: int, killer: int = 0) -> void:
 	if killed != 0:
 		people[killed].ship = 0
 		Politics.die(self, killed, false)
+		_prune_dead_executives()
 	var onboard: Array = vessel.get("passengers", []).duplicate()
 	if not onboard.is_empty():
 		var safe_port := 0
@@ -1270,6 +1312,7 @@ func load_state(data: Dictionary, allow_fallback: bool = false) -> bool:
 	Society.restore_events(decoded.campaign)
 	for key in State.TABLES + State.LISTS + State.NUMBERS + ["succession"]:
 		set(key, decoded[key])
+	arena_actors.clear()
 	rng.seed = decoded.rng_seed
 	rng.state = decoded.rng_state
 	for station in ports.values():

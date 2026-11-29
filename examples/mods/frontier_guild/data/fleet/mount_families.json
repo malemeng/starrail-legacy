@@ -1,0 +1,15 @@
+{
+  "$schema": "../../../../schemas/domains/fleet_mount_families.schema.json",
+  "frontier_guild.experimental": {
+    "source": "mod",
+    "label": "实验槽",
+    "color": "#5ad2c8",
+    "accepts": ["energy", "missile"]
+  },
+  "synergy": {
+    "op": "patch",
+    "set": {
+      "label": "协同"
+    }
+  }
+}

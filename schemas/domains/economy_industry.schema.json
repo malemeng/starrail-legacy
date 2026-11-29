@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/economy_industry.schema.json",
+  "title": "Starrail Legacy Economy Industry (data/economy/industry.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    {
+      "type": "object",
+      "properties": {
+        "storage": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["id", "capacity"],
+                "properties": {
+                  "op": { "enum": ["add", "override"] },
+                  "$op": { "enum": ["add", "override"] },
+                  "id": { "$ref": "../common/patch_ops.schema.json#/$defs/any_id" },
+                  "capacity": { "type": "integer", "minimum": 1 },
+                  "slot": { "type": "integer", "minimum": 0 }
+                }
+              },
+              { "$ref": "../common/patch_ops.schema.json#/$defs/array_record_patch" }
+            ]
+          }
+        },
+        "wares": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["id", "name", "storage", "price"],
+                "properties": {
+                  "op": { "enum": ["add", "override"] },
+                  "$op": { "enum": ["add", "override"] },
+                  "id": { "$ref": "../common/patch_ops.schema.json#/$defs/any_id" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "storage": { "type": "string", "minLength": 1 },
+                  "price": { "type": "integer", "minimum": 1 },
+                  "slot": { "type": "integer", "minimum": 0 }
+                }
+              },
+              { "$ref": "../common/patch_ops.schema.json#/$defs/array_record_patch" }
+            ]
+          }
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["id", "name"],
+                "properties": {
+                  "op": { "enum": ["add", "override"] },
+                  "$op": { "enum": ["add", "override"] },
+                  "id": { "$ref": "../common/patch_ops.schema.json#/$defs/any_id" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "recipes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["in", "out"],
+                      "properties": {
+                        "in": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } },
+                        "out": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  }
+                }
+              },
+              { "$ref": "../common/patch_ops.schema.json#/$defs/array_record_patch" }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

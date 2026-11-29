@@ -618,7 +618,7 @@ func market(body: Node, station: Dictionary) -> void:
 	market_context = Vector2i(port_id,int(black_market))
 	market_rows.clear()
 	freight_details = null
-	if station.firm != 0:
+	if station.firm != 0 and world.firms.has(station.firm):
 		hint(body, "经营商：" + world.firms[station.firm].name)
 	if station.extension >= 0:
 		hint(body, "扩建模块：%s%s" % [world.MODULES[station.extension], "（施工 %s 日）" % station.expansion if station.expansion > 0 else ""])
@@ -1219,7 +1219,7 @@ func treasury_controls(body: Node, station: Dictionary) -> void:
 	game.button(policy,"保存分红政策",func():
 		result(percentage.text.is_valid_int() and reserve.text.is_valid_int() and world.Dividends.configure(world,station,percentage.text.to_int(),reserve.text.to_int()),"已保存分红政策。","请输入 0–100 的比例和非负周转金。"))
 	hint(body,"每 %d 日按未分配净收益的 %d%% 分红，至少保留 ¢%d 周转金。" % [book.period_days,book.percent,book.reserve])
-	if station.firm != 0:
+	if station.firm != 0 and world.firms.has(station.firm):
 		hint(body,"%s · 按当前股东持股比例派发。" % world.firms[station.firm].name)
 	game.button(body,"现在分红　¢%d" % book.payable,func(): result(world.Dividends.settle(world,station)>0,"分红已派发。","目前没有可分配金额。"),book.payable>0)
 	if book.payable <= 0 and not str(book.get("blocked_reason","")).is_empty():
@@ -1320,7 +1320,10 @@ func open_ship_company(ship_id: int) -> void:
 	dialog.ok_button_text = "关闭"
 	var box := VBoxContainer.new()
 	dialog.add_child(box)
-	var capital := mini(maxi(0,int(world.active().wallet)-1800),int(Economy.Industry.RULES.equity.founder_cash_limit))
+	var vessel: Dictionary = world.ships.get(ship_id, {})
+	var owner_id: int = int(vessel.get("owner", 0))
+	var founder: Dictionary = world.people.get(owner_id, world.active())
+	var capital := mini(maxi(0,int(founder.get("wallet", 0))-1800),int(Economy.Industry.RULES.equity.founder_cash_limit))
 	hint(box,"以本船出资成立公司，注册费 ¢1800，另转入 ¢%d 启动资金。船体归公司，创办人取得股份。" % capital)
 	var label := LineEdit.new()
 	label.placeholder_text = "新公司名称"
@@ -1335,7 +1338,7 @@ func open_ship_company(ship_id: int) -> void:
 	var ids := []
 	var names := []
 	for id in world.firms:
-		if world.firms[id].director == world.player:
+		if world.oversees(int(world.firms[id].get("director", 0))):
 			ids.append(id)
 			names.append(world.firms[id].name)
 	if not ids.is_empty():
@@ -1437,12 +1440,13 @@ func assets(body: Node) -> void:
 			heading(body,"航务局配舰")
 			game.entity_menus.bind(game.title(body,world.HULLS[owned.kind],17,game.GOLD),"ship",ship_id)
 			var quote := Economy.charter_quote(world,ship_id)
+			var quote_port_name := str(world.ports.get(int(quote.port), {}).get("name", "未知"))
 			if quote.financed:
 				var arrears_note := "（含欠费 ¢%d）" % int(quote.arrears) if int(quote.arrears) > 0 else ""
 				hint(body,"%s · 登记港 %s · 已锁价 ¢%d（已付 ¢%d / 尾款 ¢%d · 第 %d 天计 3%% 融资费 ¢%d%s）" % [
-					ship_location_text(world,owned),world.ports[quote.port].name,quote.locked_price,quote.paid,quote.remaining,quote.next_fee_day,quote.monthly_fee,arrears_note])
+					ship_location_text(world,owned),quote_port_name,quote.locked_price,quote.paid,quote.remaining,quote.next_fee_day,quote.monthly_fee,arrears_note])
 			else:
-				hint(body,"%s · 登记港 %s · 30%% 定金 ¢%d / 买断 ¢%d" % [ship_location_text(world,owned),world.ports[quote.port].name,quote.deposit,quote.price])
+				hint(body,"%s · 登记港 %s · 30%% 定金 ¢%d / 买断 ¢%d" % [ship_location_text(world,owned),quote_port_name,quote.deposit,quote.price])
 			if actor.loc != 0 and owned.dock == actor.loc and flagship_id != ship_id:
 				game.button(body,"登上配舰",func(): result(world.pilot(ship_id),"已登上航务局配舰。"))
 	owned_ships.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -1485,16 +1489,24 @@ func assets(body: Node) -> void:
 		if owned.captain != 0 and owned.captain != actor.id:
 			var cbtn: Button = game.button(register,"船长：%s" % world.name_of(owned.captain),func(): dossier.open(game,owned.captain))
 			bind_character_menu(cbtn, owned.captain)
+		var pb := Economy.pilot_bonus(world, owned)
+		if int(pb.person_id) != 0:
+			var trade_pct := roundi((float(pb.trade_mult) - 1.0) * 100.0)
+			var mine_pct := roundi((float(pb.mine_mult) - 1.0) * 100.0)
+			var fuel_pct := roundi((1.0 - float(pb.fuel_mult)) * 100.0)
+			hint(card_col, "执掌属性：管事 %d · 交涉 %d · 学识 %d（贸易 +%d%% · 采矿 +%d%% · 省油 %d%%）" % [int(pb.stewardship), int(pb.diplomacy), int(pb.learning), trade_pct, mine_pct, fuel_pct])
 		game.button(card_col,"查看航程、账目与隶属关系",func(): open_diagnostics(ship_id))
 		if owned.has("station_owner"):
-			hint(card_col, "站属舰船 · " + world.ports[owned.station_owner].name + " · " + str(owned.job.get("kind","待命")))
+			hint(card_col, "站属舰船 · " + str(world.ports.get(int(owned.station_owner), {}).get("name", "未知空间站")) + " · " + str(owned.job.get("kind","待命")))
 			service_buttons(card_col, owned)
 			continue
-		if owned.has("firm"):
-			hint(card_col,"公司所有　" + world.firms[owned.firm].name)
+		var owned_firm := int(owned.get("firm", 0))
+		if owned_firm > 0:
+			if world.firms.has(owned_firm):
+				hint(card_col,"公司所有　" + world.firms[owned_firm].name)
 		elif owned.owner != actor.id:
 			hint(card_col, "摄政代管  ·  所有权归 " + world.name_of(owned.owner))
-		if owned.owner == actor.id:
+		if world.oversees(int(owned.get("owner", 0))):
 			game.button(card_col,"登记公司产权…",func(): open_ship_company(ship_id),Economy.contributable(owned))
 		var actions: HBoxContainer = game.hbox(card_col)
 		if actor.loc != 0 and owned.dock == actor.loc:
@@ -1528,7 +1540,7 @@ func assets(body: Node) -> void:
 		if owned.captain == 0:
 			var available := Economy.player_funds(world, owned)
 			var local_hire: bool = not workers.is_empty() and actor.loc != 0 and owned.dock == actor.loc
-			if owned.owner == actor.id and not owned.has("firm") and Economy.operating_port(world,owned).is_empty():
+			if world.oversees(int(owned.get("owner", 0))) and int(owned.get("firm", 0)) <= 0 and Economy.operating_port(world,owned).is_empty():
 				hint(card_col, "雇人、买货使用船主钱包，可用 ¢%d。自动采矿可自行采集货物。" % available)
 			hint(card_col, "同港招募 ¢55，已雇人员可直接派任。外派副官 ¢85。")
 			if not local_hire and available < 85:
@@ -1552,7 +1564,7 @@ func assets(body: Node) -> void:
 					result(Economy.assign(world, ship_id, workers[assignee.selected], "停泊待命", actor.loc, 0), "已任命船长并在本站待命。"))
 			var remote_hire := HFlowContainer.new()
 			card_col.add_child(remote_hire)
-			if owned.owner == actor.id and not owned.has("firm"):
+			if world.oversees(int(owned.get("owner", 0))) and int(owned.get("firm", 0)) <= 0:
 				for duty: String in ["自动贸易", "自动采矿"]:
 					game.button(remote_hire, "外派副官并%s (¢85)" % duty.trim_prefix("自动"), func():
 						result(Economy.hire_remote_captain(world, ship_id, duty), "外派副官已赴任并开始%s。" % duty, "请检查资金和舰船指派状态。"), available >= 85)
@@ -1570,7 +1582,7 @@ func assets(body: Node) -> void:
 		var base_name: String = world.ports.get(area.port,{}).get("name",world.systems[area.system].name)
 		hint(body,"自动作业范围　%s · %d 跳" % [base_name,area.jumps])
 		if owned.has("next_operating_area"):
-			hint(body,"本单交付后改为 %s · %d 跳" % [world.ports[selected_area.port].name,selected_area.jumps])
+			hint(body,"本单交付后改为 %s · %d 跳" % [str(world.ports.get(int(selected_area.get("port", 0)), {}).get("name", "未知")),selected_area.jumps])
 		if not bases.is_empty():
 			var base_pick := StationPicker.create(game, body, bases, selected_area.port, "母港：")
 			var range_row = game.hbox(body)
@@ -1692,7 +1704,7 @@ func assets(body: Node) -> void:
 	for port_id in world.ports:
 		var station: Dictionary = world.ports[port_id]
 		if not world.Dividends.can_manage(world, station):
-			if station.firm != 0 and actor.shares.get(station.firm,0) > 0:
+			if station.firm != 0 and world.firms.has(station.firm) and actor.shares.get(station.firm,0) > 0:
 				game.title(body,station.name)
 				hint(body,"%s · 持股 %d 股" % [world.firms[station.firm].name,actor.shares.get(station.firm,0)])
 			continue
@@ -1725,11 +1737,11 @@ func assets(body: Node) -> void:
 			if not workers.is_empty():
 				var assignee = game.choice(body, workers.map(func(candidate): return world.name_of(candidate)))
 				game.button(body, "任命站长  ¢45", func(): result(Economy.manager(world, port_id, workers[assignee.selected]), "已任命站长。"))
-		if station.firm == 0 and station.owner == actor.id:
-			var firm_label = game.field(body, actor.name + "工业")
+		if station.firm == 0 and world.oversees(int(station.get("owner", 0))):
+			var firm_label = game.field(body, world.name_of(int(station.owner)) + "工业")
 			game.button(body, "注册企业  ¢1800", func(): result(Economy.incorporate(world, port_id, firm_label.text), "企业注册成功。"))
 			for owned_firm in world.firms:
-				if world.firms[owned_firm].director == world.player:
+				if world.oversees(int(world.firms[owned_firm].get("director", 0))):
 					game.button(body, "并入 " + world.firms[owned_firm].name, func():
 						result(world.Equity.affiliate(world,station.id,owned_firm), "企业网络已扩张。"))
 		if station.owner == actor.id and world.factions.get(actor.flag, {}).get("leader", 0) != actor.id:
@@ -1788,34 +1800,37 @@ func powers(body: Node) -> void:
 		for station in world.ports.values():
 			if station.firm == firm_id:
 				network += 1
-		var ccard := UIKit.card(body, UIKit.GOLD if enterprise.director == world.player else Color.TRANSPARENT)
+		var enterprise_dir: int = int(enterprise.get("director", 0))
+		var oversees_enterprise: bool = world.oversees(enterprise_dir)
+		var ccard := UIKit.card(body, UIKit.GOLD if oversees_enterprise else Color.TRANSPARENT)
 		var chead: HBoxContainer = game.hbox(ccard)
 		var ctitle: Label = game.title(chead, enterprise.name, 16, UIKit.INK)
 		ctitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		if enterprise.embargo >= 0:
 			UIKit.badge(chead, "禁运:" + world.flag_name(enterprise.embargo), "warn")
 		var dir_lbl: Label = hint(ccard, "负责人 %s  /  %d 站  /  资金 ¢%d  /  累计收入 ¢%d" % [world.name_of(enterprise.director), network, int(enterprise.get("treasury", 0)), enterprise.revenue])
-		bind_character_menu(dir_lbl, int(enterprise.director))
-		var hq_lbl: Label = hint(ccard, "总部 " + world.ports[enterprise.hq].name)
-		bind_location_menu(hq_lbl, int(enterprise.hq))
+		bind_character_menu(dir_lbl, enterprise_dir)
+		var hq_id: int = int(enterprise.get("hq", 0))
+		var hq_lbl: Label = hint(ccard, "总部 " + str(world.ports.get(hq_id, {}).get("name", "未知总部")))
+		bind_location_menu(hq_lbl, hq_id)
 		var cbtns: HBoxContainer = game.hbox(ccard)
 		if world.Equity.at_market(world):
 			UIKit.action_button(cbtns, "与公司交易", func(): game.open_trade_table("company", firm_id), "default")
 		UIKit.action_button(cbtns, "股权董事会", func(): equity.open(game, "company", firm_id), "default")
-		UIKit.action_button(cbtns, "导航总部", func(): game.navigate_to_station(int(enterprise.hq)), "ghost")
+		UIKit.action_button(cbtns, "导航总部", func(): game.navigate_to_station(hq_id), "ghost")
 		if world.CompanyWars.is_pure_company(world, firm_id):
 			var wars: Array = world.CompanyWars.active_wars_for_firm(world, firm_id)
 			for cw in wars:
 				if cw.has("opponent_kind"):
 					var war_key: String = world.campaign.company_wars.find_key(cw)
-					UIKit.badge(ccard,"资产战争：%s 与 %s" % [world.firms[cw.firm_id].name,world.CompanyWars.opponent_name(world,cw)],"danger")
+					UIKit.badge(ccard,"资产战争：%s 与 %s" % [str(world.firms.get(int(cw.get("firm_id", 0)), {}).get("name", "公司")),world.CompanyWars.opponent_name(world,cw)],"danger")
 					if world.CompanyWars.can_end_asset_war(world,cw):
 						game.button(ccard,"结束资产战争",func(): result(world.CompanyWars.end_asset_war(world,war_key),"已签订停战协议。"))
 					continue
 				UIKit.badge(ccard, "私掠交战并禁运：%s（%s · %.0f:%.0f · 劫掠 %d 次）" % [
 					world.flag_name(int(cw.target_flag)), cw.get("pretext_label", "商业纠纷"),
 					float(cw.get("firm_score", 0.0)), float(cw.get("target_score", 0.0)), int(cw.get("raids", 0))], "danger")
-				if enterprise.director == world.player:
+				if oversees_enterprise:
 					var tf := int(cw.target_flag)
 					UIKit.action_button(ccard, "私掠停战：" + world.flag_name(tf), func():
 						var res: Dictionary = world.CompanyWars.director_action(world,"sign_company_peace",firm_id,tf)
@@ -1828,7 +1843,7 @@ func powers(body: Node) -> void:
 						UIKit.badge(ccard, "借口就绪：%s（%s · 至第 %d 日）" % [world.flag_name(tf), cb.get("label", ""), int(cb.get("expires", 0))], "ok")
 					else:
 						UIKit.meter(ccard, "借口·" + world.flag_name(tf), float(cb.get("progress", 0)), float(cb.get("required", 45)), "info", "%d/%d 日" % [int(cb.get("progress", 0)), int(cb.get("required", 45))])
-		if enterprise.director == world.player:
+		if oversees_enterprise:
 			var flags: Array = world.factions.keys()
 			var emb_row: HBoxContainer = game.hbox(ccard)
 			var embargo = UIKit.remembered_choice(emb_row, "firm_emb_%d" % firm_id, ["不禁运"] + flags.map(func(flag): return world.flag_name(flag)))

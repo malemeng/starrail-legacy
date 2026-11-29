@@ -239,6 +239,8 @@ func stop_arena(clear_saved: bool = true) -> void:
 		var b = s.get("bridge")
 		if b != null:
 			b.publish("shutdown.json", {"ok": true, "reason": "arena_stopped"})
+		if clear_saved and game != null and game.world != null:
+			game.world.arena_actors.erase(int(s.get("actor_id", 0)))
 	slots.clear()
 	active = false
 	if clear_saved and game != null and game.world != null:

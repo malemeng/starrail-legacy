@@ -1,0 +1,26 @@
+{
+  "$schema": "../../../../schemas/domains/fleet_weapons.schema.json",
+  "frontier_guild.arc_repeater": {
+    "name": "商盟电弧连射炮",
+    "family": "energy",
+    "type": 2,
+    "damage": 26,
+    "op": 7,
+    "flux": 14,
+    "cool": 0.45,
+    "speed": 620,
+    "range": 460,
+    "mount": 1,
+    "turn_rate": 140,
+    "beam": false,
+    "emp": 8,
+    "ammo": 0,
+    "ammo_per_sec": 0
+  },
+  "pulse": {
+    "op": "patch",
+    "set": {
+      "range": 430
+    }
+  }
+}

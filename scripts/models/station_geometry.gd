@@ -77,6 +77,9 @@ static func local_geometry(model_id: String, level: int, pending: bool = false, 
 			"hull": String(spec.hull),
 			"center": part_center,
 			"size": part_size,
+			"station_model": model_id,
+			"level": level,
+			"station_size": size,
 			"pending": pending,
 		})
 		sections.append(Rect2(part_center - part_size * 0.5, part_size))

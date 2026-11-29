@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_securities_laws.schema.json",
+  "set": {
+    "permit_days": 90
+  }
+}

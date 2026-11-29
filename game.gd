@@ -143,7 +143,8 @@ func _ready() -> void:
 	add_child(glossary)
 	flight.game = self
 	hud.game = self
-	entity_menus.setup(self)
+	if not is_instance_valid(entity_menus.game):
+		entity_menus.setup(self)
 	campaign_panel.game = self
 	dock_view.game = self
 	audio = AudioSys.new()
@@ -267,7 +268,9 @@ func _configure_touch_scroll(node: Node) -> void:
 	if node is BaseButton:
 		node.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
 
-func clear(parent: Node) -> void:
+func clear(parent: Variant) -> void:
+	if not is_instance_valid(parent) or not (parent is Node):
+		return
 	for child in parent.get_children():
 		if child == audio or child == glossary or child == agent_overlay or child == arena:
 			continue
@@ -279,7 +282,7 @@ func reset_layout(edge_margin: int = 18) -> void:
 	sidebar_positions.clear()
 	trade_table = null
 	entity_menus.covered_panels.clear()
-	if glossary.is_node_ready():
+	if is_instance_valid(glossary) and glossary.is_node_ready():
 		glossary.hide_card()
 	tactical_hidden.clear()
 	clear(self)
@@ -762,6 +765,16 @@ func run_bridge() -> void:
 		side_collapsed = not mobile_was_docked
 	galaxy = world.ride().get("layer", false)
 	notice_text = ""
+	if not is_instance_valid(flight.game):
+		flight.game = self
+	if not is_instance_valid(hud.game):
+		hud.game = self
+	if not is_instance_valid(campaign_panel.game):
+		campaign_panel.game = self
+	if not is_instance_valid(dock_view.game):
+		dock_view.game = self
+	if not is_instance_valid(entity_menus.game) and is_inside_tree():
+		entity_menus.setup(self)
 	flight.reset(true)
 	world.before_death = Callable() if test_profile or cli_agent_mode else func(): save_game(BEFORE, true)
 	reset_layout(0)
@@ -775,6 +788,8 @@ func run_bridge() -> void:
 	last_audio_serial = world.combat_serial
 	selected_target = 0
 	fire_requested = false
+	if not is_instance_valid(layout):
+		return
 	var top_card := PanelContainer.new()
 	top_card.add_theme_stylebox_override("panel", UIKit.chrome_style("bottom", UIKit.CHROME_BG, Color(0.3686, 0.7216, 0.8118, 0.55)))
 	layout.add_child(top_card)
@@ -972,6 +987,8 @@ func run_bridge() -> void:
 		refresh())
 	watch_button.hide()
 	side_panel = preload("res://scripts/ui/side_panel.tscn").instantiate()
+	if mobile_play:
+		side_panel.custom_minimum_size.x = 420
 	side_panel.add_theme_stylebox_override("panel", UIKit.chrome_style("left", UIKit.CHROME_BG))
 	side_panel.visible = not side_collapsed
 	interior.add_child(side_panel)
@@ -1657,10 +1674,12 @@ func open_station_navigator() -> void:
 
 func _collect_alerts() -> Array[Dictionary]:
 	var alerts: Array[Dictionary] = []
+	if world == null or not world.campaign is Dictionary:
+		return alerts
 	var actor: Dictionary = world.active()
 	if actor.is_empty():
 		return alerts
-	var pending := Society.pending_count(world)
+	var pending := Society.pending_count(world) if world.campaign.get("events") is Dictionary else 0
 	if pending > 0:
 		alerts.append({"tone": "gold", "label": "有 %d 项待决事务等待处理" % pending, "action_text": "去事务", "cb": func():
 			system_chart = false; tab = "事务"; campaign_panel.section = 0; side_collapsed = false
@@ -1690,13 +1709,51 @@ func _collect_alerts() -> Array[Dictionary]:
 			alerts.append({"tone": "danger", "label": "空间站 %s 正遭封锁" % st.name, "action_text": "导航前往", "cb": func(): navigate_to_station(pid)})
 		elif Economy.Industry.available(st, Economy.Industry.Ware.RATIONS) == 0:
 			alerts.append({"tone": "warn", "label": "空间站 %s 缺乏口粮医疗" % st.name, "action_text": "导航前往", "cb": func(): navigate_to_station(pid)})
-	for cb in world.campaign.get("casus_belli", {}).values():
-		var fid := int(cb.get("firm_id", 0))
-		if bool(cb.get("ready", false)) and int(world.firms.get(fid, {}).get("director", 0)) == world.player:
-			alerts.append({"tone": "ok", "label": "%s 对 %s 的战争借口已就绪" % [world.firms[fid].name, world.flag_name(int(cb.target_flag))], "action_text": "去疆域", "cb": func():
-				system_chart = false; tab = "疆域"; side_collapsed = false
-				if is_instance_valid(side_panel): side_panel.show()
-				refresh()})
+	var casus_belli: Variant = world.campaign.get("casus_belli", {})
+	if casus_belli is Dictionary:
+		for cb in casus_belli.values():
+			if not cb is Dictionary:
+				continue
+			var raw_fid: Variant = cb.get("firm_id", 0)
+			if not (raw_fid is int or (raw_fid is float and is_finite(raw_fid))):
+				continue
+			var fid := int(raw_fid)
+			var raw_ready: Variant = cb.get("ready", false)
+			if not (raw_ready is bool and raw_ready):
+				continue
+			var firm_entry: Variant = world.firms.get(fid, {})
+			if not world.firms.has(fid) or not firm_entry is Dictionary or int(firm_entry.get("director", 0)) != world.player:
+				continue
+			if cb.has("target_firm_id"):
+				var raw_tfid: Variant = cb.get("target_firm_id", 0)
+				if not (raw_tfid is int or (raw_tfid is float and is_finite(raw_tfid))):
+					continue
+				var tfid := int(raw_tfid)
+				if not world.firms.has(tfid) or not world.firms[tfid] is Dictionary:
+					continue
+				var raw_exp: Variant = cb.get("expires_day", 0)
+				if not (raw_exp is int or (raw_exp is float and is_finite(raw_exp))) or int(raw_exp) < int(world.day):
+					continue
+				alerts.append({"tone": "ok", "label": "%s 对 %s 的商业战借口已就绪" % [str(firm_entry.get("name", "")), str(world.firms[tfid].get("name", ""))], "action_text": "去公司", "cb": func():
+					system_chart = false; side_collapsed = false
+					if is_instance_valid(side_panel): side_panel.show()
+					hud.equity.open(self, "company", fid)
+					hud.equity.hub_tab = 4
+					refresh()})
+			elif cb.has("target_flag"):
+				var raw_tflag: Variant = cb.get("target_flag", -1)
+				if not (raw_tflag is int or (raw_tflag is float and is_finite(raw_tflag))):
+					continue
+				var tflag := int(raw_tflag)
+				if tflag < 0 or not world.factions.has(tflag) or not world.factions[tflag] is Dictionary or not bool(world.factions[tflag].get("alive", false)):
+					continue
+				var raw_exp: Variant = cb.get("expires", 0)
+				if not (raw_exp is int or (raw_exp is float and is_finite(raw_exp))) or int(raw_exp) < int(world.day):
+					continue
+				alerts.append({"tone": "ok", "label": "%s 对 %s 的战争借口已就绪" % [str(firm_entry.get("name", "")), world.flag_name(tflag)], "action_text": "去疆域", "cb": func():
+					system_chart = false; tab = "疆域"; side_collapsed = false
+					if is_instance_valid(side_panel): side_panel.show()
+					refresh()})
 	return alerts
 
 func open_alerts_popup() -> void:

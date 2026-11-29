@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../schemas/mod.schema.json",
+  "id": "frontier_guild",
+  "name": "边疆商盟示例包",
+  "version": "1.0.0",
+  "author": "Starrail Legacy Team",
+  "description": "现代 mod.json + data/ 多域扩展与 PatchEngine 增量补丁示例，覆盖全部 18 个数据域。",
+  "game_version": ">=0.1.11",
+  "dependencies": [],
+  "optional_dependencies": [],
+  "load_after": [],
+  "load_before": []
+}

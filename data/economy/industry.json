@@ -73,7 +73,7 @@
     "engineering_contract_share":0.018,
     "engineering_crew_share":0.35,
     "starting_working_capital":2400,
-    "captain_quarterly_pay":600
+    "captain_quarterly_pay":20
   },
   "colony": {"consumption":["food_med","water"],"person_days_per_unit":1000,"initial_black_market":{"food_med":28,"hull_parts":10,"water":12,"luxury":16},"wage_per_crew":3}
 }

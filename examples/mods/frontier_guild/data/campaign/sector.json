@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_sector.schema.json",
+  "set": {
+    "personal_gift.opinion": 12
+  }
+}

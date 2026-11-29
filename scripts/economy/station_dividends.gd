@@ -34,12 +34,14 @@ static func terms(world, account: Dictionary, available: int, eligible: bool) ->
 
 static func statement(world, station: Dictionary) -> Dictionary:
 	var table: Dictionary = world.StationEquity.cap_table(world,station)
-	var outstanding := int(table.total) - int(table.get("treasury_units",0))
-	var eligible: bool = (outstanding > 0 or (table.total == 0 and world.factions.has(station.flag))) and station.build == 0 and not station.get("landing_only",false)
+	var outstanding := int(table.get("total", 0)) - int(table.get("treasury_units",0))
+	var eligible: bool = (outstanding > 0 or (int(table.get("total", 0)) == 0 and world.factions.has(station.flag))) and station.build == 0 and not station.get("landing_only",false)
 	return terms(world,station,world.Treasury.available(station),eligible)
 
 static func company_statement(world, id: int) -> Dictionary:
-	var firm: Dictionary = world.firms[id]
+	var firm: Dictionary = world.firms.get(id, {})
+	if firm.is_empty():
+		return terms(world, {}, 0, false)
 	var outstanding: int = firm.issued - firm.treasury_shares
 	return terms(world,firm,int(firm.treasury),outstanding > 0)
 
@@ -78,18 +80,28 @@ static func company_asset(id: int, firm: Dictionary) -> Dictionary:
 
 static func settle(world, station: Dictionary) -> int:
 	var dividend: int = statement(world,station).payable
-	if dividend <= 0 or not world.Treasury.post(world,station,-dividend,"分红",false):
+	if dividend <= 0:
 		return 0
-	station.operating_profit -= dividend
-	station.last_dividend_day = world.day
 	var table: Dictionary = world.StationEquity.cap_table(world,station)
-	var weights: Dictionary = table.people.duplicate()
-	if table.company_units > 0:
-		weights[-int(table.company)] = table.company_units
+	var weights := {}
+	for pid_raw in table.get("people", {}):
+		var pid := int(pid_raw)
+		var units := int(table.people[pid_raw])
+		if units > 0 and world.people.has(pid) and bool(world.people[pid].get("alive", false)):
+			weights[pid] = units
+	var comp_id := int(table.get("company", 0))
+	if int(table.get("company_units", 0)) > 0 and comp_id > 0 and world.firms.has(comp_id):
+		weights[-comp_id] = int(table.company_units)
 	for flag in table.get("factions",{}):
 		var units := int(table.factions[flag])
 		if units > 0 and world.factions.has(flag):
 			weights[-1000000 - int(flag)] = units
+	if weights.is_empty() and (int(table.get("total", 0)) > 0 or not world.factions.has(station.flag)):
+		return 0
+	if not world.Treasury.post(world,station,-dividend,"分红",false):
+		return 0
+	station.operating_profit -= dividend
+	station.last_dividend_day = world.day
 	if weights.is_empty():
 		world.factions[station.flag].treasury += dividend
 		return dividend
@@ -100,17 +112,22 @@ static func settle(world, station: Dictionary) -> int:
 			if world.factions.has(flag):
 				world.factions[flag].treasury += allocation.amount
 		elif id < 0:
-			var firm: Dictionary = world.firms[-id]
+			var fid := -id
+			if not world.firms.has(fid):
+				continue
+			var firm: Dictionary = world.firms[fid]
 			firm.treasury += allocation.amount
 			firm.operating_profit += allocation.amount
-			world.Finances.record(world,firm.director,company_asset(-id,firm),"公司收到站点股息",allocation.amount,false,true)
+			world.Finances.record(world,firm.director,company_asset(fid,firm),"公司收到站点股息",allocation.amount,false,true)
 		else:
 			world.credit(id,allocation.amount)
 			world.Finances.record(world,id,station,"股息到账",allocation.amount,false,true)
 	return dividend
 
 static func settle_company(world, id: int) -> int:
-	var firm: Dictionary = world.firms[id]
+	var firm: Dictionary = world.firms.get(id, {})
+	if firm.is_empty():
+		return 0
 	var dividend: int = company_statement(world,id).payable
 	if dividend <= 0:
 		return 0
@@ -148,5 +165,17 @@ static func monthly(world) -> void:
 		if station.get("operating_profit",0) > 0:
 			settle(world,station)
 	for id: int in world.firms:
-		if world.firms[id].get("operating_profit",0) > 0:
-			settle_company(world,id)
+		var firm: Dictionary = world.firms[id]
+		if firm.get("operating_profit",0) <= 0:
+			continue
+		var policies: Dictionary = firm.get("policies", {})
+		if not bool(policies.get("auto_dividend", true)):
+			continue
+		if bool(policies.get("autopilot", false)):
+			var terms: Dictionary = company_statement(world, id)
+			var min_cash: int = int(policies.get("min_cash", 1000))
+			if str(policies.get("risk", "balanced")) == "conservative":
+				min_cash = min_cash * 150 / 100
+			if int(terms.get("payable", 0)) <= 0 or int(firm.get("treasury", 0)) - int(terms.payable) < min_cash:
+				continue
+		settle_company(world,id)

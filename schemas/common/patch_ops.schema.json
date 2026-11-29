@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/common/patch_ops.schema.json",
+  "title": "Starrail Legacy PatchEngine Common Definitions",
+  "$defs": {
+    "any_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"
+    },
+    "namespaced_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*\\.[A-Za-z0-9_.-]+$"
+    },
+    "patch_primitives": {
+      "type": "object",
+      "properties": {
+        "merge": { "type": "object" },
+        "set": { "type": "object" },
+        "append": {
+          "type": "object",
+          "additionalProperties": { "type": "array" }
+        },
+        "remove": {
+          "type": "object",
+          "additionalProperties": { "type": "array" }
+        },
+        "patch_item": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id"]
+            }
+          }
+        }
+      }
+    },
+    "dict_record_patch": {
+      "allOf": [
+        { "$ref": "#/$defs/patch_primitives" },
+        {
+          "type": "object",
+          "properties": {
+            "op": { "const": "patch" },
+            "$op": { "const": "patch" }
+          },
+          "anyOf": [
+            { "required": ["op"] },
+            { "required": ["$op"] }
+          ]
+        }
+      ]
+    },
+    "array_record_patch": {
+      "allOf": [
+        { "$ref": "#/$defs/patch_primitives" },
+        {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": { "$ref": "#/$defs/any_id" },
+            "op": { "const": "patch" },
+            "$op": { "const": "patch" }
+          },
+          "anyOf": [
+            { "required": ["op"] },
+            { "required": ["$op"] }
+          ]
+        }
+      ]
+    },
+    "doc_patch": {
+      "allOf": [
+        { "$ref": "#/$defs/patch_primitives" },
+        {
+          "type": "object",
+          "properties": {
+            "$schema": { "type": "string" }
+          }
+        }
+      ]
+    }
+  }
+}

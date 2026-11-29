@@ -43,7 +43,11 @@ static func markers(view, world, region: Dictionary, vessel: Dictionary) -> Arra
 		body.disk_radius = planet.radius*view.zoom
 		list.append(body)
 	list.append(entry("gravity",0,Celestial.gravity_point(region),"恒星引力点","跃迁点",TEAL))
-	list.append(entry("field",0,region.field,"小行星矿带","矿带",GOLD))
+	list.append(entry("field",0,region.field,"小行星主矿带","矿带",GOLD))
+	var subs: Array = region.get("sub_fields", [])
+	for sub_i in range(subs.size()):
+		var sub: Dictionary = subs[sub_i]
+		list.append(entry("field", sub_i + 1, Vector2(sub.pos), str(sub.get("name", "外环矿带")), "副矿带", GOLD))
 	if region.has("outlaw_base"):
 		var base: Dictionary = region.outlaw_base
 		var org: Dictionary = world.Outlaws.groups[base.group]

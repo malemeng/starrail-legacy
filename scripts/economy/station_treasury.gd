@@ -75,5 +75,6 @@ static func market(world, station: Dictionary, amount: int, order: int = 0) -> v
 	if not post(world,station,amount,"货物销售" if amount > 0 else "货物采购",true,order):
 		return
 	world.Finances.record(world,station.owner,station,"",amount,true)
-	if amount > 0 and station.firm != 0:
-		world.firms[station.firm].revenue += amount
+	var fid := int(station.get("firm", 0))
+	if amount > 0 and fid > 0 and world.firms.has(fid):
+		world.firms[fid].revenue += amount

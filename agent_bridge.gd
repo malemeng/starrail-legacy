@@ -31,6 +31,7 @@ var _current_scopes: Array = []
 var intention := {"text":"","target":""}
 var watch_log
 var bound_actor_id := 0
+var _dispatch_human_player := 0
 var allow_cheats := "--allow-cheats" in OS.get_cmdline_user_args() or "--allow-cheats" in OS.get_cmdline_args()
 
 func _init() -> void:
@@ -203,6 +204,27 @@ func integer(args: Dictionary, field: String, fallback: int, from: int, to: int)
 		return int(value)
 	return from - 1
 
+func _has_required(args: Dictionary, fields: Array) -> bool:
+	for field in fields:
+		if not args.has(field) or args[field] == null:
+			return false
+	return true
+
+func _nonempty_string(args: Dictionary, field: String) -> String:
+	var val: Variant = args.get(field, null)
+	if not val is String:
+		return ""
+	var s := String(val)
+	if s.strip_edges().is_empty():
+		return ""
+	return s
+
+func _fail_with_reason(code: String, reason: Variant, fallback_detail: String) -> Dictionary:
+	var msg := str(reason).strip_edges()
+	if msg.is_empty():
+		msg = fallback_detail
+	return failure(code, msg)
+
 func vector(value: Variant) -> Variant:
 	if not value is Array or value.size() != 2:
 		return null
@@ -258,6 +280,11 @@ func observe() -> Dictionary:
 	if not game.playing:
 		return {"screen":"title","intent":intention.duplicate()}
 	var world = game.world
+	if bound_actor_id != 0:
+		if bound_actor_id < 0 or not world.people.has(bound_actor_id):
+			return {"screen":"invalid_actor","day":world.day,"actor":{"id":bound_actor_id,"alive":false},"intent":intention.duplicate()}
+		if not bool(world.people[bound_actor_id].get("alive", false)):
+			return {"screen":"dead","day":world.day,"actor":{"id":bound_actor_id,"name":world.name_of(bound_actor_id),"alive":false},"intent":intention.duplicate()}
 	var prev_player := int(world.player)
 	var swapped: bool = bound_actor_id > 0 and world.people.has(bound_actor_id) and bound_actor_id != prev_player
 	if swapped:
@@ -459,6 +486,79 @@ func _observe_inner() -> Dictionary:
 				if int(w.get("system", -1)) == system_index and (w.stock.max() > 0 or int(w.get("hull", -1)) >= 0):
 					wreck_list.append({"id":wid,"pos":coords(w.pos),"distance":roundf(Vector2(vessel.pos).distance_to(w.pos)),"stock":w.stock.duplicate(),"hull":int(w.get("hull",-1))})
 			state.wrecks = wreck_list
+	var firms_list: Array = []
+	for firm_id_key in world.firms:
+		var fid: int = int(firm_id_key)
+		var f: Dictionary = world.firms[firm_id_key]
+		if f.is_empty():
+			continue
+		var ov: Dictionary = world.Equity.overview(world, fid)
+		if ov.is_empty():
+			continue
+		var exec_copy := {}
+		var raw_execs: Variant = f.get("executives", {})
+		if raw_execs is Dictionary:
+			for r_key in raw_execs:
+				var eid: int = int(raw_execs[r_key])
+				if eid > 0 and world.people.has(eid) and bool(world.people[eid].get("alive", false)):
+					exec_copy[str(r_key)] = eid
+		var pol_copy: Dictionary = f.get("policies", {}).duplicate(true) if f.get("policies") is Dictionary else {}
+		var wars_out: Array = []
+		for w_entry in world.CompanyWars.active_wars_for_firm(world, fid):
+			if w_entry is Dictionary:
+				wars_out.append({
+					"firm_id": int(w_entry.get("firm_id", 0)),
+					"opponent_kind": str(w_entry.get("opponent_kind", "faction")),
+					"opponent": int(w_entry.get("opponent", w_entry.get("target_flag", -1))),
+					"opponent_name": world.CompanyWars.opponent_name(world, w_entry, fid),
+					"commercial_war": bool(w_entry.get("commercial_war", false)),
+					"intensity": int(w_entry.get("intensity", 1)),
+					"firm_score": float(w_entry.get("firm_score", 0.0)),
+					"target_score": float(w_entry.get("target_score", 0.0)),
+				})
+		var f_dir: int = int(f.get("director", 0))
+		firms_list.append({
+			"id": fid,
+			"name": str(f.get("name", "")),
+			"flag": int(f.get("flag", world.NEUTRAL)),
+			"hq": int(f.get("hq", 0)),
+			"director": f_dir,
+			"director_name": world.name_of(f_dir) if f_dir > 0 else "",
+			"is_director": world.oversees(f_dir),
+			"parent_firm": int(f.get("parent_firm", 0)),
+			"treasury": int(f.get("treasury", 0)),
+			"operating_profit": int(f.get("operating_profit", 0)),
+			"issued": int(ov.get("issued", 0)),
+			"treasury_shares": int(ov.get("treasury_shares", 0)),
+			"unit_price": int(ov.get("unit_price", 0)),
+			"net_assets": int(ov.get("net_assets", 0)),
+			"owned": int(ov.get("owned", 0)),
+			"satisfaction": int(f.get("satisfaction", 75)),
+			"executives": exec_copy,
+			"policies": pol_copy,
+			"bonds_count": f.get("bonds", []).size() if f.get("bonds") is Array else 0,
+			"pledges_count": f.get("pledges", []).size() if f.get("pledges") is Array else 0,
+			"ports": ov.get("ports", []).duplicate(),
+			"ships": ov.get("ships", []).duplicate(),
+			"active_wars": wars_out,
+		})
+	state["firms"] = firms_list
+	var company_shares := {}
+	var actor_shares: Variant = actor.get("shares", {})
+	if actor_shares is Dictionary:
+		for sfid in actor_shares:
+			var sunits: int = int(actor_shares[sfid])
+			if sunits > 0:
+				company_shares[str(sfid)] = sunits
+	var station_shares := {}
+	for st_id in world.ports:
+		var st: Dictionary = world.ports[st_id]
+		if world.StationEquity.listed(world, st):
+			var tbl: Dictionary = world.StationEquity.cap_table(world, st)
+			var held: int = int(tbl.get("people", {}).get(actor.id, 0))
+			if held > 0:
+				station_shares[str(st_id)] = held
+	state["shares"] = {"companies": company_shares, "stations": station_shares}
 	return state
 
 func new_game(args: Dictionary) -> Dictionary:
@@ -644,24 +744,41 @@ func visible_target(vessel: Dictionary, target_id: int) -> bool:
 	return not target.is_empty() and target.id != vessel.id and Battle.available(target,vessel.system) and target.pos.distance_to(vessel.pos) <= 680.0 and game.flight.visible_contact(vessel,target)
 
 func dispatch(action: String, args: Dictionary) -> Dictionary:
-	if bound_actor_id > 0 and game != null and game.playing and game.world.people.has(bound_actor_id):
-		var world = game.world
-		var prev_player := int(world.player)
-		var prev_last := int(world.last_player)
-		var prior_notice: String = game.notice_text
-		if bound_actor_id != prev_player:
-			world.player = bound_actor_id
-			game.arena_display_suspended = true
-		var res := _dispatch_inner(action, args)
-		if bound_actor_id != prev_player:
-			world.player = prev_player
-			world.last_player = prev_last
-			game.arena_display_suspended = false
-			game.notice_text = prior_notice
-			if game.arena_refresh_requested:
-				game.arena_refresh_requested = false
-				game.refresh()
-		return res
+	if bound_actor_id != 0:
+		if bound_actor_id < 0:
+			return failure("invalid_actor", "绑定的角色 ID 无效。")
+		var entry: Dictionary = registry.get_entry(action)
+		if not entry.is_empty() and not bool(entry.get("arena_allowed", true)):
+			return failure("arena_action_forbidden", "竞技场绑定角色禁止执行指令：%s" % action)
+		if action in ["new_game", "load_game", "save_game", "quit", "choose_successor"]:
+			return failure("arena_action_forbidden", "竞技场绑定角色禁止执行指令：%s" % action)
+		if game != null and game.playing:
+			var world = game.world
+			if not world.people.has(bound_actor_id):
+				return failure("invalid_actor", "绑定的角色不存在。")
+			if not bool(world.people[bound_actor_id].get("alive", false)):
+				return failure("actor_dead", "绑定的角色已死亡，无法继续执行指令。")
+			world.arena_actors[bound_actor_id] = true
+			var prev_player := int(world.player)
+			var prev_last := int(world.last_player)
+			var prior_notice: String = game.notice_text
+			var swapped := bound_actor_id != prev_player
+			if swapped:
+				_dispatch_human_player = prev_player
+				world.player = bound_actor_id
+				game.arena_display_suspended = true
+			var res := _dispatch_inner(action, args)
+			if swapped:
+				_dispatch_human_player = 0
+				if world.player == bound_actor_id:
+					world.player = prev_player
+					world.last_player = prev_last
+				game.arena_display_suspended = false
+				game.notice_text = prior_notice
+				if game.arena_refresh_requested:
+					game.arena_refresh_requested = false
+					game.refresh()
+			return res
 	return _dispatch_inner(action, args)
 
 func resolve_save_path(slot: Variant) -> String:
@@ -1448,17 +1565,191 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 			if not Economy.manager(world,port_id,person_id):
 				return failure("manager_rejected")
 		"incorporate_station":
-			var port_id := integer(args,"port",world.active().loc,1,2147483647)
-			if not Economy.incorporate(world,port_id,str(args.get("name",""))):
-				return failure("incorporate_rejected")
-			return success({"firm":world.ports[port_id].firm})
+			if not _has_required(args, ["port", "name"]):
+				return failure("invalid_arguments", "缺少必填参数 port 或 name。")
+			var port_id := integer(args, "port", 0, 1, 2147483647)
+			var firm_name := _nonempty_string(args, "name")
+			if port_id <= 0 or firm_name.is_empty():
+				return failure("invalid_arguments", "参数 port 须为正整数且 name 须为非空字符串。")
+			if not Economy.incorporate(world, port_id, firm_name):
+				return failure("incorporate_rejected", "无法以该空间站成立公司，请确认所有权、完工状态、尚未归属公司及资金充足。")
+			game.refresh()
+			return success({"firm": int(world.ports.get(port_id, {}).get("firm", 0))})
 		"incorporate_ship":
-			var firm_id := Economy.incorporate_ship(world,integer(args,"ship",0,1,2147483647),str(args.get("name","")))
-			return success({"firm":firm_id}) if firm_id else failure("incorporate_rejected")
+			if not _has_required(args, ["ship", "name"]):
+				return failure("invalid_arguments", "缺少必填参数 ship 或 name。")
+			var ship_id := integer(args, "ship", 0, 1, 2147483647)
+			var firm_name := _nonempty_string(args, "name")
+			if ship_id <= 0 or firm_name.is_empty():
+				return failure("invalid_arguments", "参数 ship 须为正整数且 name 须为非空字符串。")
+			var firm_id := Economy.incorporate_ship(world, ship_id, firm_name)
+			if firm_id <= 0:
+				return failure("incorporate_rejected", "无法以该舰船成立公司，请确认产权、非租借/非旗舰状态及资金充足。")
+			game.refresh()
+			return success({"firm": firm_id})
 		"contribute_ship":
-			var id := integer(args,"ship",0,1,2147483647)
-			var firm := integer(args,"firm",0,1,2147483647)
-			return success({"ship":id,"firm":firm}) if Economy.contribute_ship(world,id,firm) else failure("contribution_rejected")
+			if not _has_required(args, ["ship", "firm"]):
+				return failure("invalid_arguments", "缺少必填参数 ship 或 firm。")
+			var id := integer(args, "ship", 0, 1, 2147483647)
+			var firm := integer(args, "firm", 0, 1, 2147483647)
+			if id <= 0 or firm <= 0:
+				return failure("invalid_arguments", "参数 ship 与 firm 须为正整数。")
+			if not Economy.contribute_ship(world, id, firm):
+				return failure("contribution_rejected", "无法将该舰船转入目标公司，请确认产权与董事长权限。")
+			game.refresh()
+			return success({"ship": id, "firm": firm})
+		"appoint_executive":
+			if not _has_required(args, ["firm", "role", "person"]):
+				return failure("invalid_arguments", "缺少必填参数 firm、role 或 person。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var role := _nonempty_string(args, "role")
+			var person_id := integer(args, "person", 0, 1, 2147483647)
+			if firm_id <= 0 or role.is_empty() or person_id <= 0:
+				return failure("invalid_arguments", "参数 firm、person 须为正整数且 role 须为非空字符串。")
+			var res: Dictionary = world.Executives.appoint(world, firm_id, role, person_id)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("appoint_executive_failed", res.get("reason", ""), "高管任命失败。")
+			game.refresh()
+			return success(res)
+		"dismiss_executive":
+			if not _has_required(args, ["firm", "role"]):
+				return failure("invalid_arguments", "缺少必填参数 firm 或 role。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var role := _nonempty_string(args, "role")
+			if firm_id <= 0 or role.is_empty():
+				return failure("invalid_arguments", "参数 firm 须为正整数且 role 须为非空字符串。")
+			var res: Dictionary = world.Executives.dismiss(world, firm_id, role)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("dismiss_executive_failed", res.get("reason", ""), "高管解职失败。")
+			game.refresh()
+			return success(res)
+		"configure_autopilot":
+			if not _has_required(args, ["firm", "enabled"]):
+				return failure("invalid_arguments", "缺少必填参数 firm 或 enabled。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var enabled_val: Variant = args.get("enabled")
+			var risk_val: Variant = args.get("risk", "balanced")
+			var min_cash := integer(args, "min_cash", 1000, 0, 2147483647)
+			var auto_div_val: Variant = args.get("auto_dividend", true)
+			if firm_id <= 0 or not (enabled_val is bool) or not (risk_val is String) or String(risk_val).strip_edges().is_empty() or min_cash < 0 or not (auto_div_val is bool):
+				return failure("invalid_arguments", "托管参数类型或取值范围无效（risk 须为非空字符串）。")
+			var res: Dictionary = world.CompanyOps.configure_autopilot(world, firm_id, bool(enabled_val), String(risk_val), min_cash, bool(auto_div_val))
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("configure_autopilot_failed", res.get("reason", ""), "托管配置失败。")
+			game.refresh()
+			return success(res)
+		"batch_fleet_mode":
+			if not _has_required(args, ["firm", "mode"]):
+				return failure("invalid_arguments", "缺少必填参数 firm 或 mode。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var mode := _nonempty_string(args, "mode")
+			if firm_id <= 0 or mode.is_empty():
+				return failure("invalid_arguments", "参数 firm 须为正整数且 mode 须为非空字符串。")
+			var res: Dictionary = world.CompanyOps.batch_fleet_mode(world, firm_id, mode)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("batch_fleet_mode_failed", res.get("reason", ""), "批量调度失败。")
+			game.refresh()
+			return success(res)
+		"set_station_policy":
+			if not _has_required(args, ["firm", "port", "policy"]):
+				return failure("invalid_arguments", "缺少必填参数 firm、port 或 policy。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var port_id := integer(args, "port", 0, 1, 2147483647)
+			var policy := _nonempty_string(args, "policy")
+			if firm_id <= 0 or port_id <= 0 or policy.is_empty():
+				return failure("invalid_arguments", "参数 firm、port 须为正整数且 policy 须为非空字符串。")
+			var res: Dictionary = world.CompanyOps.set_station_policy(world, firm_id, port_id, policy)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("set_station_policy_failed", res.get("reason", ""), "站点策略设置失败。")
+			game.refresh()
+			return success(res)
+		"company_buyback":
+			if not _has_required(args, ["firm", "shares"]):
+				return failure("invalid_arguments", "缺少必填参数 firm 或 shares。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var share_count := integer(args, "shares", 0, 1, 2147483647)
+			if firm_id <= 0 or share_count <= 0:
+				return failure("invalid_arguments", "参数 firm 与 shares 须为正整数。")
+			var res: Dictionary = world.CorporateFinance.buyback(world, firm_id, share_count)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("company_buyback_failed", res.get("reason", ""), "股票回购失败。")
+			game.refresh()
+			return success(res)
+		"issue_company_bond":
+			if not _has_required(args, ["firm", "principal"]):
+				return failure("invalid_arguments", "缺少必填参数 firm 或 principal。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var principal := integer(args, "principal", 0, 500, 2147483647)
+			var term_days := integer(args, "term_days", 90, 30, 3600)
+			if firm_id <= 0 or principal < 500 or term_days < 30:
+				return failure("invalid_arguments", "发债参数无效：firm 须 ≥ 1，principal 须 ≥ 500，term_days 须在 30 至 3600 之间。")
+			var res: Dictionary = world.CorporateFinance.issue_bond(world, firm_id, principal, term_days)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("issue_company_bond_failed", res.get("reason", ""), "公司债券发行失败。")
+			game.refresh()
+			return success(res)
+		"tender_offer":
+			if not _has_required(args, ["acquirer", "target", "offer_price"]):
+				return failure("invalid_arguments", "缺少必填参数 acquirer、target 或 offer_price。")
+			var acq_id := integer(args, "acquirer", 0, 1, 2147483647)
+			var tgt_id := integer(args, "target", 0, 1, 2147483647)
+			var offer_price := integer(args, "offer_price", 0, 1, 2147483647)
+			if acq_id <= 0 or tgt_id <= 0 or offer_price <= 0:
+				return failure("invalid_arguments", "参数 acquirer、target 与 offer_price 须为正整数。")
+			var res: Dictionary = world.CorporateFinance.tender_offer(world, acq_id, tgt_id, offer_price)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("tender_offer_failed", res.get("reason", ""), "要约收购失败。")
+			game.refresh()
+			return success(res)
+		"start_corporate_scheme":
+			if not _has_required(args, ["target_firm", "kind"]):
+				return failure("invalid_arguments", "缺少必填参数 target_firm 或 kind。")
+			var tgt_id := integer(args, "target_firm", 0, 1, 2147483647)
+			var kind := _nonempty_string(args, "kind")
+			var sponsor_id := integer(args, "sponsor_firm", 0, 0, 2147483647)
+			if tgt_id <= 0 or kind.is_empty() or sponsor_id < 0:
+				return failure("invalid_arguments", "参数 target_firm 须 ≥ 1，kind 须非空且 sponsor_firm 须 ≥ 0。")
+			if not world.Society.corporate_scheme(world, tgt_id, kind, sponsor_id):
+				return failure("scheme_rejected", "无法启动商战密谋，请检查目标、赞助权限或进行中密谋。")
+			game.refresh()
+			return success({"started": true})
+		"fund_scheme":
+			if not world.Society.fund_scheme(world):
+				return failure("scheme_fund_rejected", "无法追加密谋经费，请检查当前密谋、拨款上限与资金。")
+			game.refresh()
+			return success({"funded": int(world.campaign.schemes.get(world.player, {}).get("funded", 0))})
+		"declare_firm_war":
+			if not _has_required(args, ["firm", "target_firm"]):
+				return failure("invalid_arguments", "缺少必填参数 firm 或 target_firm。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var target_id := integer(args, "target_firm", 0, 1, 2147483647)
+			if firm_id <= 0 or target_id <= 0:
+				return failure("invalid_arguments", "参数 firm 与 target_firm 须为正整数。")
+			var res: Dictionary = world.CompanyWars.declare_firm_war(world, firm_id, target_id, int(world.player))
+			if not bool(res.get("ok", false)):
+				var err_code := str(res.get("code", "")).strip_edges()
+				if err_code.is_empty():
+					err_code = "declare_firm_war_failed"
+				return _fail_with_reason(err_code, res.get("reason", ""), "商业宣战失败。")
+			game.refresh()
+			return success(res)
+		"settle_firm_war":
+			if not _has_required(args, ["firm", "target_firm"]):
+				return failure("invalid_arguments", "缺少必填参数 firm 或 target_firm。")
+			var firm_id := integer(args, "firm", 0, 1, 2147483647)
+			var target_id := integer(args, "target_firm", 0, 1, 2147483647)
+			var winner_val: Variant = args.get("winner", "firm")
+			var cede_id := integer(args, "cede_station", 0, 0, 2147483647)
+			if firm_id <= 0 or target_id <= 0 or not (winner_val is String) or String(winner_val).strip_edges().is_empty() or cede_id < 0:
+				return failure("invalid_arguments", "停战参数无效：firm/target_firm 须 ≥ 1，winner 须为非空字符串且 cede_station 须 ≥ 0。")
+			var res: Dictionary = world.CompanyWars.settle_firm_war(world, firm_id, target_id, String(winner_val), cede_id, int(world.player))
+			if not bool(res.get("ok", false)):
+				var err_code := str(res.get("code", "")).strip_edges()
+				if err_code.is_empty():
+					err_code = "settle_firm_war_failed"
+				return _fail_with_reason(err_code, res.get("reason", ""), "商业停战结算失败。")
+			game.refresh()
+			return success(res)
 		"affiliate_station":
 			var port_id := integer(args,"port",world.active().loc,1,2147483647)
 			var firm_id := integer(args,"firm",-1,1,2147483647)
@@ -1499,7 +1790,7 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 				return failure("ultimatum_rejected")
 		"resolve_scheme":
 			if not Society.resolve_scheme(world):
-				return failure("scheme_unready")
+				return failure("scheme_unready", "当前密谋尚未就绪，无法结算。")
 		"set_focus":
 			if not Society.focus(world,str(args.get("focus",""))):
 				return failure("unknown_focus")
@@ -1640,24 +1931,42 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 			routes.sort_custom(func(a, b): return int(a.est_profit) > int(b.est_profit))
 			return success({"routes": routes.slice(0, mini(10, routes.size()))})
 		"start_pretext":
+			if not _has_required(args, ["firm_id", "target_flag"]):
+				return failure("invalid_arguments", "缺少必填参数 firm_id 或 target_flag。")
 			var fid := integer(args, "firm_id", 0, 1, 999999)
 			var tflag := integer(args, "target_flag", -1, 0, 999)
-			var kind := str(args.get("kind", "tariff_dispute"))
-			var res: Dictionary = world.CompanyWars.director_action(world,action,fid,tflag,kind)
+			var kind_val: Variant = args.get("kind", "tariff_dispute")
+			if fid <= 0 or tflag < 0 or not (kind_val is String) or String(kind_val).strip_edges().is_empty():
+				return failure("invalid_arguments", "参数 firm_id、target_flag 或 kind 无效。")
+			var res: Dictionary = world.CompanyWars.director_action(world, action, fid, tflag, String(kind_val))
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("pretext_failed", res.get("reason", ""), "公司战争借口操作失败。")
 			game.refresh()
-			return success(res) if bool(res.get("ok", false)) else failure("pretext_failed", str(res.get("reason", "")))
+			return success(res)
 		"declare_company_war":
+			if not _has_required(args, ["firm_id", "target_flag"]):
+				return failure("invalid_arguments", "缺少必填参数 firm_id 或 target_flag。")
 			var fid := integer(args, "firm_id", 0, 1, 999999)
 			var tflag := integer(args, "target_flag", -1, 0, 999)
-			var res: Dictionary = world.CompanyWars.director_action(world,action,fid,tflag)
+			if fid <= 0 or tflag < 0:
+				return failure("invalid_arguments", "参数 firm_id 或 target_flag 无效。")
+			var res: Dictionary = world.CompanyWars.director_action(world, action, fid, tflag)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("company_war_failed", res.get("reason", ""), "公司私掠宣战失败。")
 			game.refresh()
-			return success(res) if bool(res.get("ok", false)) else failure("company_war_failed", str(res.get("reason", "")))
+			return success(res)
 		"sign_company_peace":
+			if not _has_required(args, ["firm_id", "target_flag"]):
+				return failure("invalid_arguments", "缺少必填参数 firm_id 或 target_flag。")
 			var fid := integer(args, "firm_id", 0, 1, 999999)
 			var tflag := integer(args, "target_flag", -1, 0, 999)
-			var res: Dictionary = world.CompanyWars.director_action(world,action,fid,tflag)
+			if fid <= 0 or tflag < 0:
+				return failure("invalid_arguments", "参数 firm_id 或 target_flag 无效。")
+			var res: Dictionary = world.CompanyWars.director_action(world, action, fid, tflag)
+			if not bool(res.get("ok", false)):
+				return _fail_with_reason("company_peace_failed", res.get("reason", ""), "公司私掠停战失败。")
 			game.refresh()
-			return success(res) if bool(res.get("ok", false)) else failure("company_peace_failed", str(res.get("reason", "")))
+			return success(res)
 		"wait":
 			if not vessel.is_empty() and vessel.locked:
 				return failure("wait_restricted_locked", "交战锁定中不可等待跳过天数")
@@ -1668,7 +1977,18 @@ func _dispatch_inner(action: String, args: Dictionary) -> Dictionary:
 			for _d in range(wait_days):
 				if world.attention or world.succession:
 					break
+				var human_before := _dispatch_human_player
+				if bound_actor_id > 0 and human_before > 0 and human_before != waiting_actor:
+					world.player = human_before
 				world.tick(1)
+				if bound_actor_id > 0 and human_before > 0 and human_before != waiting_actor:
+					if world.player == human_before:
+						world.player = waiting_actor
+					else:
+						_dispatch_human_player = world.player
+						break
+				if not bool(world.people.get(waiting_actor, {}).get("alive", false)):
+					break
 				if world.player != waiting_actor or (not trip.is_empty() and not world.active().has("transit_ship")):
 					break
 			game.refresh()

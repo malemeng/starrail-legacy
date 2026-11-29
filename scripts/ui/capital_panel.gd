@@ -15,32 +15,42 @@ static func paint(game, body: Node, page, scope: String, id: int) -> void:
 		var party: int = holder.get("party",0)
 		var holder_name: String
 		if holder.get("public",false):
-			holder_name = world.flag_name(holder.flag)
+			holder_name = world.flag_name(int(holder.get("flag", -1)))
 		elif party < 0:
-			holder_name = world.firms[-party].name
+			holder_name = str(world.firms.get(-party, {}).get("name", "已解散公司"))
 		else:
 			holder_name = world.name_of(party)
 		game.hud.hint(body,"%s　%d 股　%.2f%%" % [holder_name,holder.units,holder.percent])
 	game.hud.heading(body,"适用法律")
 	var state: String = world.flag_name(law.flag) if law.flag >= 0 else "无主星系"
 	game.title(body,"%s · %s" % [state,law.name],16,game.INK,true)
-	game.hud.hint(body,"%s　%s · 单次增发限已发行股本的 %d%%" % ["公司注册地" if scope == "company" else "站点所在星系",world.systems[law.system].name,law.issue_limit])
+	var law_sys: int = int(law.get("system", -1))
+	var sys_name: String = str(world.systems[law_sys].name) if law_sys in range(world.systems.size()) else "未知星系"
+	game.hud.hint(body,"%s　%s · 单次增发限已发行股本的 %d%%" % ["公司注册地" if scope == "company" else "站点所在星系",sys_name,law.issue_limit])
 	if law.flag >= 0:
 		game.hud.hint(body,"与交战方停止股权过户。外部持股上限 %d%%。" % law.foreign_limit)
 		if world.Society.player_governs(world,law.flag):
 			var bills: Array = world.TradeLaw.Rules.data.codes.keys().filter(func(key): return key != "frontier" and key != law.code)
-			var council = game.hbox(body)
-			var select = game.choice(council,bills.map(func(key): return world.TradeLaw.Rules.data.codes[key].name))
-			var description = game.title(body,"",13,game.DIM,true)
-			var details := func(i: int):
-				var bill: Dictionary = world.TradeLaw.Rules.data.codes[bills[i]]
-				var permit := "外资免许可" if bill.foreign_review == 0 else "外资达到 %d%% 须许可" % bill.foreign_review
-				description.text = "拟议条款　%s，上限 %d%%，单次增发限 %d%%。" % [permit,bill.foreign_limit,bill.issue_limit]
-			select.item_selected.connect(details)
-			details.call(0)
-			game.button(council,"颁布新法",func():
-				page.capital_message = world.TradeLaw.enact(world,law.flag,bills[select.selected]).reason
-				game.refresh())
+			if not bills.is_empty():
+				var council := HFlowContainer.new()
+				council.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				council.add_theme_constant_override("h_separation", 4)
+				council.add_theme_constant_override("v_separation", 4)
+				body.add_child(council)
+				var select = game.choice(council,bills.map(func(key): return world.TradeLaw.Rules.data.codes[key].name))
+				select.clip_text = true
+				select.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+				select.custom_minimum_size.x = 120
+				var description = game.title(body,"",13,game.DIM,true)
+				var details := func(i: int):
+					var bill: Dictionary = world.TradeLaw.Rules.data.codes[bills[i]]
+					var permit := "外资免许可" if bill.foreign_review == 0 else "外资达到 %d%% 须许可" % bill.foreign_review
+					description.text = "拟议条款　%s，上限 %d%%，单次增发限 %d%%。" % [permit,bill.foreign_limit,bill.issue_limit]
+				select.item_selected.connect(details)
+				details.call(0)
+				game.button(council,"颁布新法",func():
+					page.capital_message = world.TradeLaw.enact(world,law.flag,bills[select.selected]).reason
+					game.refresh())
 	if law.foreign_review > 0:
 		game.hud.hint(body,"外部持股达到 %d%% 须由 %s 批准。" % [law.foreign_review,world.name_of(law.ruler)])
 		if world.active().flag != law.flag:
@@ -52,7 +62,7 @@ static func paint(game, body: Node, page, scope: String, id: int) -> void:
 			else:
 				game.hud.hint(body,"你的许可有效至 %s。" % world.date_label(permit.expires))
 	game.hud.heading(body,"新股认购")
-	if not page.capital_message.is_empty():
+	if scope != "company" and not page.capital_message.is_empty():
 		game.title(body,page.capital_message,15,game.GOLD,true)
 	var at_port: bool = world.Equity.at_market(world)
 	if not facts.offer.is_empty():
@@ -95,7 +105,9 @@ static func paint(game, body: Node, page, scope: String, id: int) -> void:
 		var n: int = units.text.to_int() if units.text.is_valid_int() else 0
 		var strike: int = price.text.to_int() if price.text.is_valid_int() else 0
 		issue.disabled = not at_port or n <= 0 or n > cap or strike < facts.minimum_price
-		if n <= 0 or n > cap or strike < facts.minimum_price:
+		if cap <= 0:
+			estimate.text = "当前可增发股数上限为 0。"
+		elif n <= 0 or n > cap or strike < facts.minimum_price:
 			estimate.text = "股数须在 1 至 %d 之间，单价至少 ¢%d。" % [cap,facts.minimum_price]
 		else:
 			estimate.text = "全部认购将筹得 ¢%d，新增股份占增发后在外股数的 %.2f%%。" % [n*strike,100.0*n/(facts.outstanding+n)]

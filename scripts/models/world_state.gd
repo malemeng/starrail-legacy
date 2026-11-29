@@ -13,6 +13,10 @@ const TABLES := ["settings", "ports", "people", "factions", "ships", "wrecks", "
 	"contracts", "firms", "chunks", "intel", "campaign"]
 const LISTS := ["systems", "chronicle"]
 const NUMBERS := ["day", "player", "next_id", "last_player", "regency", "regent", "core_count"]
+const FIRM_ROLES := ["cfo", "coo", "admiral", "counsel"]
+const FIRM_RISKS := ["conservative", "balanced", "aggressive"]
+const STATION_POLICIES := ["balanced", "trade_hub", "fortress"]
+const FLEET_MODES := ["auto_trade", "auto_mine", "patrol", "manual"]
 
 static func _catalog_meta() -> Dictionary:
 	return {
@@ -281,6 +285,12 @@ static func decode(data: Dictionary, wares: int, allow_fallback: bool = false) -
 				return {}
 		if port.has("last_dividend_day") and (not port.last_dividend_day is int or port.last_dividend_day > copy.day):
 			return {}
+		if port.has("company_policy"):
+			if not port.company_policy is String or port.company_policy not in STATION_POLICIES:
+				if allow_fallback:
+					port.company_policy = "balanced"
+				else:
+					return {}
 		var reserved_cash := 0
 		var contract_holds := {}
 		for c_val in copy.contracts.values():
@@ -396,13 +406,20 @@ static func decode(data: Dictionary, wares: int, allow_fallback: bool = false) -
 		var raw: Variant = copy.ships[id]
 		if not raw is Dictionary or raw.get("id") != id:
 			return {}
-		if raw.has("privateer_firm") and copy.firms.has(raw.privateer_firm):
-			# Company-funded privateers used to list the director as their personal owner.
-			if not raw.has("firm") and not raw.has("station_owner") and not raw.has("lease") and not raw.has("charter"):
-				raw.owner = 0
-				raw.firm = raw.privateer_firm
-			elif raw.get("firm",0) != raw.privateer_firm:
+		if raw.has("privateer_firm"):
+			if not raw.privateer_firm is int:
+				return {}
+			if copy.firms.has(raw.privateer_firm):
+				# Company-funded privateers used to list the director as their personal owner.
+				if not raw.has("firm") and not raw.has("station_owner") and not raw.has("lease") and not raw.has("charter"):
+					raw.owner = 0
+					raw.firm = raw.privateer_firm
+				elif raw.get("firm",0) != raw.privateer_firm:
+					raw.erase("privateer_firm")
+			elif allow_fallback:
 				raw.erase("privateer_firm")
+			else:
+				return {}
 		if raw.has("firm") and (not copy.firms.has(raw.firm) or raw.get("owner") != 0 or raw.has("lease") or raw.has("station_owner") or raw.has("charter")):
 			return {}
 		if raw.get("owner",0) != 0 and raw.has("station_owner") and copy.ports.has(raw.station_owner):
@@ -411,6 +428,14 @@ static func decode(data: Dictionary, wares: int, allow_fallback: bool = false) -
 		var ship := Ship.decode(raw, wares, allow_fallback)
 		if ship.is_empty() or ship.get("system", -1) not in range(copy.systems.size()):
 			return {}
+		if ship.has("company_mode"):
+			if not ship.company_mode is String or ship.company_mode not in FLEET_MODES:
+				if allow_fallback:
+					ship.erase("company_mode")
+				else:
+					return {}
+			elif not ship.has("firm"):
+				ship.erase("company_mode")
 		var principal: int = copy.firms.get(ship.get("firm",0),{}).get("director",ship.get("owner",0))
 		var issuer: int = copy.regent if principal != 0 and principal == copy.regency and copy.player == copy.regent else principal
 		for order in ship.get("order_queue", []).duplicate():
@@ -472,4 +497,245 @@ static func decode(data: Dictionary, wares: int, allow_fallback: bool = false) -
 			return {}
 		if not person.get("ship") is int or (person.ship != 0 and not copy.ships.has(person.ship)):
 			return {}
+	if not _normalize_corporate_state(copy, allow_fallback):
+		return {}
 	return copy
+
+static func _normalize_corporate_state(copy: Dictionary, allow_fallback: bool) -> bool:
+	for key in ["casus_belli", "company_wars", "company_truces"]:
+		if not copy.campaign.has(key):
+			copy.campaign[key] = {}
+		elif not copy.campaign[key] is Dictionary:
+			return false
+	for k in copy.campaign.casus_belli.keys():
+		if not k is String or not copy.campaign.casus_belli[k] is Dictionary:
+			if allow_fallback:
+				copy.campaign.casus_belli.erase(k)
+				continue
+			return false
+		var cb: Dictionary = copy.campaign.casus_belli[k]
+		var cb_valid: bool = cb.has("firm_id") and cb.firm_id is int and copy.firms.has(cb.firm_id)
+		if cb_valid and cb.has("target_firm_id") and (not cb.target_firm_id is int or cb.target_firm_id == cb.firm_id or not copy.firms.has(cb.target_firm_id)):
+			cb_valid = false
+		if cb_valid and cb.has("target_flag") and (not cb.target_flag is int or (cb.target_flag >= 0 and not copy.factions.has(cb.target_flag))):
+			cb_valid = false
+		if cb_valid and not cb.has("target_firm_id") and (not cb.has("target_flag") or cb.target_flag < 0):
+			cb_valid = false
+		if cb_valid:
+			var expected_cb_key: String = ("firm:%d:%d" % [cb.firm_id, cb.target_firm_id]) if cb.has("target_firm_id") else ("%d:%d" % [cb.firm_id, cb.target_flag])
+			if k != expected_cb_key:
+				cb_valid = false
+		if cb_valid and cb.has("expires") and not cb.expires is int:
+			cb_valid = false
+		if cb_valid and cb.has("expires_day") and not cb.expires_day is int:
+			cb_valid = false
+		if cb_valid and cb.has("ready_day") and not cb.ready_day is int:
+			cb_valid = false
+		if cb_valid and cb.has("ready") and not cb.ready is bool:
+			cb_valid = false
+		if cb_valid and cb.has("started") and not cb.started is int:
+			cb_valid = false
+		if cb_valid and cb.has("required") and (not cb.required is int or cb.required < 0):
+			cb_valid = false
+		if cb_valid and cb.has("progress") and not cb.progress is int:
+			cb_valid = false
+		if cb_valid and not bool(cb.get("ready", false)):
+			if not cb.get("started") is int or not cb.get("required") is int:
+				cb_valid = false
+		if cb_valid and cb.has("kind") and not cb.kind is String:
+			cb_valid = false
+		if cb_valid and cb.has("label") and not cb.label is String:
+			cb_valid = false
+		if not cb_valid:
+			if allow_fallback:
+				copy.campaign.casus_belli.erase(k)
+			else:
+				return false
+	for k in copy.campaign.company_wars.keys():
+		if not k is String or not copy.campaign.company_wars[k] is Dictionary:
+			if allow_fallback:
+				copy.campaign.company_wars.erase(k)
+				continue
+			return false
+		var war: Dictionary = copy.campaign.company_wars[k]
+		var war_valid: bool = war.get("firm_id") is int and copy.firms.has(war.firm_id)
+		if war_valid and war.has("opponent_kind"):
+			war_valid = war.opponent_kind is String and war.opponent_kind in ["faction", "company", "person"] and war.get("opponent") is int and war.get("last_action") is int
+			if war_valid and war.opponent_kind == "company":
+				war_valid = war.opponent != war.firm_id and copy.firms.has(war.opponent)
+			elif war_valid and war.opponent_kind == "faction":
+				war_valid = war.opponent >= 0 and copy.factions.has(war.opponent)
+			elif war_valid and war.opponent_kind == "person":
+				war_valid = copy.people.has(war.opponent)
+		elif war_valid:
+			var fs: Variant = war.get("firm_score")
+			var ts: Variant = war.get("target_score")
+			war_valid = war.get("target_flag") is int and war.target_flag >= 0 and copy.factions.has(war.target_flag)
+			war_valid = war_valid and ((fs is int) or (fs is float and is_finite(fs))) and ((ts is int) or (ts is float and is_finite(ts)))
+			if war_valid and war.has("raids") and not war.raids is int:
+				war_valid = false
+			if war_valid and war.has("looted") and not war.looted is int:
+				war_valid = false
+			if war_valid and war.has("embargo") and not war.embargo is int:
+				war_valid = false
+		if war_valid and war.has("target_flag") and not war.target_flag is int:
+			war_valid = false
+		if war_valid and war.has("last_action") and not war.last_action is int:
+			war_valid = false
+		if war_valid and war.has("started") and not war.started is int:
+			war_valid = false
+		if war_valid and war.has("intensity") and not war.intensity is int:
+			war_valid = false
+		if war_valid and war.has("commercial_war") and not war.commercial_war is bool:
+			war_valid = false
+		if war_valid:
+			if war.has("opponent_kind"):
+				match war.opponent_kind:
+					"company":
+						if bool(war.get("commercial_war", false)) or (not war.has("commercial_war") and k.begins_with("firm:")):
+							var dir_key := "firm:%d:%d" % [war.firm_id, war.opponent]
+							var sym_key := "firm:%d:%d" % [mini(war.firm_id, war.opponent), maxi(war.firm_id, war.opponent)]
+							if k != dir_key and k != sym_key:
+								war_valid = false
+						elif k != "asset:%d:company:%d" % [mini(war.firm_id, war.opponent), maxi(war.firm_id, war.opponent)]:
+							war_valid = false
+					"faction":
+						if k != "%d:%d" % [war.firm_id, war.opponent]:
+							war_valid = false
+					"person":
+						if k != "asset:%d:person:%d" % [war.firm_id, war.opponent]:
+							war_valid = false
+			elif k != "%d:%d" % [war.firm_id, war.target_flag]:
+				war_valid = false
+		if war_valid and war.has("pretext") and not war.pretext is String:
+			war_valid = false
+		if war_valid and war.has("pretext_label") and not war.pretext_label is String:
+			war_valid = false
+		if war_valid and war.has("seized"):
+			if not war.seized is Array:
+				war_valid = false
+			else:
+				for s_id in war.seized:
+					if not s_id is int or not copy.ports.has(s_id):
+						war_valid = false
+						break
+		if not war_valid:
+			if allow_fallback:
+				copy.campaign.company_wars.erase(k)
+			else:
+				return false
+	for k in copy.campaign.company_truces.keys():
+		if not k is String or not copy.campaign.company_truces[k] is int:
+			if allow_fallback:
+				copy.campaign.company_truces.erase(k)
+				continue
+			return false
+	for id in copy.firms:
+		var firm: Variant = copy.firms[id]
+		if not firm is Dictionary:
+			return false
+		if not firm.has("executives"):
+			firm["executives"] = {}
+		elif not firm.executives is Dictionary:
+			return false
+		else:
+			for role in firm.executives.keys():
+				if not role is String or role not in FIRM_ROLES or not firm.executives[role] is int:
+					if allow_fallback:
+						firm.executives.erase(role)
+						continue
+					return false
+				var pid: int = firm.executives[role]
+				if not copy.people.has(pid):
+					if allow_fallback:
+						firm.executives.erase(role)
+					else:
+						return false
+				elif not bool(copy.people[pid].get("alive", false)):
+					firm.executives.erase(role)
+		if not firm.has("policies"):
+			firm["policies"] = {"autopilot": false, "risk": "balanced", "min_cash": 1000, "auto_dividend": true}
+		elif not firm.policies is Dictionary:
+			return false
+		else:
+			if not firm.policies.has("autopilot"):
+				firm.policies["autopilot"] = false
+			elif not firm.policies.autopilot is bool:
+				return false
+			if not firm.policies.has("risk"):
+				firm.policies["risk"] = "balanced"
+			elif not firm.policies.risk is String or firm.policies.risk not in FIRM_RISKS:
+				if allow_fallback:
+					firm.policies["risk"] = "balanced"
+				else:
+					return false
+			if not firm.policies.has("min_cash"):
+				firm.policies["min_cash"] = 1000
+			elif not firm.policies.min_cash is int or firm.policies.min_cash < 0:
+				return false
+			if not firm.policies.has("auto_dividend"):
+				firm.policies["auto_dividend"] = true
+			elif not firm.policies.auto_dividend is bool:
+				return false
+		if not firm.has("satisfaction"):
+			firm["satisfaction"] = 75
+		elif firm.satisfaction is float:
+			if not is_finite(firm.satisfaction):
+				return false
+			if firm.satisfaction < 0.0 or firm.satisfaction > 100.0:
+				if allow_fallback:
+					firm["satisfaction"] = clampi(roundi(clampf(firm.satisfaction, 0.0, 100.0)), 0, 100)
+				else:
+					return false
+			else:
+				firm["satisfaction"] = clampi(roundi(firm.satisfaction), 0, 100)
+		elif not firm.satisfaction is int:
+			return false
+		elif firm.satisfaction < 0 or firm.satisfaction > 100:
+			if allow_fallback:
+				firm["satisfaction"] = clampi(firm.satisfaction, 0, 100)
+			else:
+				return false
+		if not firm.has("bonds"):
+			firm["bonds"] = []
+		elif not firm.bonds is Array:
+			return false
+		else:
+			for bond in firm.bonds:
+				if not bond is Dictionary or not bond.get("id") is int or not bond.get("principal") is int or bond.principal <= 0 or not bond.get("coupon_pct") is int or bond.coupon_pct < 0 or not bond.get("due_day") is int:
+					return false
+		if not firm.has("pledges"):
+			firm["pledges"] = []
+		elif not firm.pledges is Array:
+			return false
+		else:
+			for pledge in firm.pledges:
+				if not pledge is Dictionary or not pledge.get("id") is int or not pledge.get("person_id") is int or not copy.people.has(pledge.person_id):
+					return false
+				if not pledge.get("shares") is int or pledge.shares <= 0 or not pledge.get("loan") is int or pledge.loan <= 0 or not pledge.get("due_day") is int or not pledge.get("margin_price") is int or pledge.margin_price < 0:
+					return false
+		if not firm.has("exec_alerts"):
+			firm["exec_alerts"] = []
+		elif not firm.exec_alerts is Array:
+			return false
+		else:
+			for alert in firm.exec_alerts:
+				if not alert is String:
+					return false
+		if not firm.has("last_briefing"):
+			firm["last_briefing"] = ""
+		elif not firm.last_briefing is String:
+			if allow_fallback or (firm.last_briefing is Dictionary and firm.last_briefing.is_empty()):
+				firm["last_briefing"] = ""
+			else:
+				return false
+		if not firm.has("parent_firm"):
+			firm["parent_firm"] = 0
+		elif not firm.parent_firm is int:
+			return false
+		elif firm.parent_firm != 0 and (firm.parent_firm == id or not copy.firms.has(firm.parent_firm)):
+			if allow_fallback:
+				firm["parent_firm"] = 0
+			else:
+				return false
+	return true

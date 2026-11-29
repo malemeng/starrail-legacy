@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../schemas/domains/fleet_hulls.schema.json",
+  "models": [
+    {
+      "id": "beacon_ff",
+      "op": "patch",
+      "set": {
+        "cargo": 32
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/society_traits.schema.json",
+  "title": "Starrail Legacy Society Traits (data/society/traits.json)",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["id", "stats", "vector"],
+        "properties": {
+          "op": { "enum": ["add", "override"] },
+          "$op": { "enum": ["add", "override"] },
+          "id": { "$ref": "../common/patch_ops.schema.json#/$defs/any_id" },
+          "stats": {
+            "type": "array",
+            "minItems": 6,
+            "maxItems": 6,
+            "items": { "type": "number" }
+          },
+          "vector": {
+            "type": "array",
+            "minItems": 8,
+            "maxItems": 8,
+            "items": { "type": "number" }
+          }
+        },
+        "additionalProperties": true
+      },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/array_record_patch" }
+    ]
+  }
+}

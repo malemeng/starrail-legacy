@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_hyperspace.schema.json",
+  "set": {
+    "cruise_speed": 64.0
+  }
+}

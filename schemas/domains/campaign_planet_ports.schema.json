@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/campaign_planet_ports.schema.json",
+  "title": "Starrail Legacy Planet Ports (data/campaign/planet_ports.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" }
+  },
+  "additionalProperties": {
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["title", "module", "population", "stock"],
+        "properties": {
+          "op": { "enum": ["add", "override"] },
+          "$op": { "enum": ["add", "override"] },
+          "title": { "type": "string", "minLength": 1 },
+          "module": { "type": ["string", "integer"] },
+          "population": { "type": "number", "minimum": 0 },
+          "stock": { "type": ["object", "array"] }
+        },
+        "additionalProperties": true
+      },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/dict_record_patch" }
+    ]
+  }
+}

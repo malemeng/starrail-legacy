@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/campaign_outlaws.schema.json",
+  "title": "Starrail Legacy Outlaws (data/campaign/outlaws.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" }
+  },
+  "additionalProperties": {
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["name", "fleet"],
+        "properties": {
+          "op": { "enum": ["add", "override"] },
+          "$op": { "enum": ["add", "override"] },
+          "name": { "type": "string", "minLength": 1 },
+          "flag": { "type": "string" },
+          "color": { "type": "string" },
+          "base_name": { "type": "string" },
+          "description": { "type": "string" },
+          "fleet": { "type": ["object", "array"] },
+          "patrol_radius": { "type": "number", "minimum": 0 }
+        },
+        "additionalProperties": true
+      },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/dict_record_patch" }
+    ]
+  }
+}

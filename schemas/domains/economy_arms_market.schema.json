@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/economy_arms_market.schema.json",
+  "title": "Starrail Legacy Arms Market (data/economy/arms_market.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    {
+      "type": "object",
+      "properties": {
+        "standard": { "type": "array", "items": { "type": "string" } },
+        "heavy": { "type": "array", "items": { "type": "string" } },
+        "heavy_modules": { "type": "array", "items": { "type": "string" } },
+        "light_mount_limit": { "type": "integer", "minimum": 1 },
+        "refresh_days": { "type": "integer", "minimum": 1 },
+        "rotation_count": { "type": "integer", "minimum": 1 },
+        "pricing": { "type": "object" }
+      }
+    }
+  ]
+}

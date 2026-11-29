@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_orbits.schema.json",
+  "set": {
+    "surface_spin_speed": 0.045
+  }
+}

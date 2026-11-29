@@ -16,6 +16,11 @@ const StationGeometry = preload("res://scripts/models/station_geometry.gd")
 const StationCatalog = preload("res://scripts/models/station_catalog.gd")
 const LOCAL_DISTANCE_PER_DAY := 120.0
 
+static func _firm_ops_bonus_pct(world, firm_id: int) -> float:
+	if firm_id <= 0 or not world.firms.has(firm_id):
+		return 0.0
+	return float(world.Executives.bonuses(world, firm_id).get("ops_bonus_pct", 0.0))
+
 static func colony_defaults(wild: bool, ready: bool = true) -> Dictionary:
 	var pop := (85 if wild else 680) if ready else 10
 	return {"pop":pop,"pop_cap":320 if wild else 1250,"stability":(66.0 if wild else 81.0) if ready else 60.0,
@@ -159,7 +164,13 @@ static func population_day(world, moved: Dictionary = {}) -> void:
 					world.event("%s 断供，%s 位居民撤离。" % [station.name, refugees])
 		if station.stability <= 16.0 and station.shortage == 30:
 			world.event("%s 爆发补给骚乱，站务委员会要求自治。" % station.name)
-		station.tax_remainder += station.pop * station.tax_rate * station.stability / 8500.0
+		var tax_mult := 1.0
+		var st_firm := int(station.get("firm", 0))
+		if st_firm > 0:
+			tax_mult += _firm_ops_bonus_pct(world, st_firm) / 100.0
+			if str(station.get("company_policy", "balanced")) == "trade_hub":
+				tax_mult += 0.25
+		station.tax_remainder += station.pop * station.tax_rate * station.stability / 8500.0 * tax_mult
 		var taxes := floori(station.tax_remainder)
 		station.tax_remainder -= taxes
 		if taxes > 0:
@@ -212,10 +223,13 @@ static func allowed(world, vessel: Dictionary, station: Dictionary) -> bool:
 	return market_open(world,vessel,station) and world.can_dock(vessel,station)
 
 static func incorporate(world, port_id: int, label: String, founder_id: int = -1) -> bool:
-	var fid: int = world.player if founder_id <= 0 else founder_id
-	var founder: Dictionary = world.people.get(fid, {})
 	var station: Dictionary = world.ports.get(port_id, {})
-	if founder.is_empty() or not founder.alive or station.is_empty() or station.owner != fid or station.build != 0 or station.firm != 0 or int(founder.get("wallet", 0)) < 1800 or label.strip_edges().is_empty():
+	if station.is_empty():
+		return false
+	var fid: int = int(station.get("owner", 0)) if founder_id <= 0 else founder_id
+	var founder: Dictionary = world.people.get(fid, {})
+	var owner_ok: bool = world.oversees(fid) if founder_id <= 0 else (int(station.get("owner", 0)) == fid)
+	if founder.is_empty() or not founder.alive or not owner_ok or int(station.get("owner", 0)) != fid or station.build != 0 or station.firm != 0 or int(founder.get("wallet", 0)) < 1800 or label.strip_edges().is_empty():
 		return false
 	if world.incorporate(label,fid,port_id,true,1800)==0:
 		return false
@@ -227,28 +241,32 @@ static func price(station: Dictionary, ware: int, buying: bool, origin: int = -1
 	return lot_quote(station,ware,1,buying,origin,black).y
 
 static func contributable(vessel: Dictionary) -> bool:
-	return not vessel.is_empty() and vessel.owner != 0 and not vessel.has("lease") and not vessel.has("station_owner") and not vessel.has("charter") and not vessel.has("firm") and vessel.get("deal_space",0) == 0 and not vessel.locked and vessel.get("reservation",{}).is_empty()
+	return not vessel.is_empty() and vessel.owner != 0 and not vessel.has("lease") and not vessel.has("station_owner") and not vessel.has("charter") and int(vessel.get("firm", 0)) <= 0 and vessel.get("deal_space",0) == 0 and not vessel.locked and vessel.get("reservation",{}).is_empty()
 
 static func incorporate_ship(world, ship_id: int, label: String) -> int:
 	var vessel: Dictionary = world.ships.get(ship_id,{})
-	if not contributable(vessel) or vessel.owner != world.player or world.active().wallet < 1800 or label.strip_edges().is_empty():
+	var owner_id: int = int(vessel.get("owner", 0))
+	var founder: Dictionary = world.people.get(owner_id, {})
+	if not contributable(vessel) or not world.oversees(owner_id) or founder.is_empty() or not bool(founder.get("alive", false)) or int(founder.get("wallet", 0)) < 1800 or label.strip_edges().is_empty():
 		return 0
-	var anchor: int = vessel.dock if vessel.dock else world.active().loc
+	var anchor: int = int(vessel.dock) if int(vessel.dock) else int(founder.get("loc", 0))
+	if not world.ports.has(anchor):
+		anchor = int(world.active().get("loc", 0))
 	if not world.ports.has(anchor):
 		var local: Array = world.systems[vessel.system].ports
 		anchor = local.front() if not local.is_empty() else world.ports.keys().front()
-	var id: int = world.incorporate(label,world.player,anchor,false,1800,vessel)
+	var id: int = world.incorporate(label,owner_id,anchor,false,1800,vessel)
 	if id:
-		world.credit(world.player,-1800,vessel,"企业注册")
-		world.event("%s 以 #%d %s 出资成立 %s。" % [world.active().name,ship_id,world.HULLS[vessel.kind],world.firms[id].name])
+		world.credit(owner_id,-1800,vessel,"企业注册")
+		world.event("%s 以 #%d %s 出资成立 %s。" % [founder.name,ship_id,world.HULLS[vessel.kind],world.firms[id].name])
 	return id
 
 static func contribute_ship(world, ship_id: int, firm_id: int) -> bool:
 	var vessel: Dictionary = world.ships.get(ship_id,{})
 	var company: Dictionary = world.firms.get(firm_id,{})
-	if not contributable(vessel) or vessel.owner != world.player or company.get("director",0) != world.player:
+	if not contributable(vessel) or not world.oversees(int(vessel.get("owner", 0))) or not world.oversees(int(company.get("director", 0))):
 		return false
-	if vessel.captain != world.player and world.people.has(vessel.captain) and world.people[vessel.captain].employer == world.player:
+	if vessel.captain != world.player and world.people.has(vessel.captain) and world.oversees(int(world.people[vessel.captain].employer)):
 		world.people[vessel.captain].employer = 0
 	vessel.owner = 0
 	vessel.firm = firm_id
@@ -302,7 +320,16 @@ static func trade(world, port_id: int, ware: int, amount: int, black: bool = fal
 		return 0
 	var moved := Industry.station_data(station).sell_to_ship(ware,quantity if buying else -quantity,black)
 	vessel.cargo[ware] += moved
-	player_pay(world,vessel,-quote.total if buying else quote.total,"货物采购" if buying else "货物销售")
+	var trade_bonus := 0
+	if not buying:
+		var pbonus := pilot_bonus(world, vessel)
+		if float(pbonus.trade_mult) > 1.0:
+			trade_bonus = roundi(float(quote.total) * (float(pbonus.trade_mult) - 1.0))
+		if int(vessel.get("firm", 0)) > 0:
+			trade_bonus += roundi(float(quote.total) * (_firm_ops_bonus_pct(world, int(vessel.firm)) / 200.0))
+		if int(pbonus.person_id) != 0 and moved < 0:
+			record_captain_experience(world, int(pbonus.person_id), "trade")
+	player_pay(world,vessel,(-quote.total if buying else quote.total + trade_bonus),"货物采购" if buying else "货物销售")
 	if not black:
 		world.Treasury.market(world,station,quote.base if buying else -quote.base)
 		remit_goods_tax(world,station.tariff_flag,quote.tax)
@@ -843,7 +870,7 @@ static func assign(world, ship_id: int, person_id: int, kind: String, source: in
 		return false
 	if vessel.captain == person_id and kind in ["自动贸易","自动采矿","自动打捞"] and vessel.job.get("automatic",false) and vessel.job.get("kind","") == kind.trim_prefix("自动") and not vessel.has("commander_id"):
 		return true
-	if worker.employer == 0 and (vessel.captain != person_id or not vessel.has("firm")):
+	if worker.employer == 0 and (vessel.captain != person_id or int(vessel.get("firm", 0)) <= 0):
 		if player_funds(world,vessel) < 55:
 			return false
 		player_pay(world,vessel,-55,"船长招募")
@@ -882,7 +909,8 @@ static func hire_remote_captain(world, ship_id: int, kind: String = "停泊待�
 		return false
 	if kind in ["站属贸易","站属采矿"]:
 		var home: Dictionary = world.ports.get(home_port,{})
-		if home.is_empty() or (home.firm != vessel.firm if vessel.has("firm") else home.owner != vessel.owner):
+		var vessel_firm := int(vessel.get("firm", 0))
+		if home.is_empty() or (int(home.get("firm", 0)) != vessel_firm if vessel_firm > 0 else home.owner != vessel.owner):
 			return false
 	var officer_id: int = world.random_person(vessel.flag, vessel.dock)
 	var officer: Dictionary = world.people[officer_id]
@@ -927,9 +955,10 @@ static func assign_station_duty(world, ship_id: int, port_id: int, kind: String)
 	var home: Dictionary = world.ports.get(port_id, {})
 	if vessel.is_empty() or home.is_empty() or home.build > 0 or not world.oversees(world.ship_principal(vessel)) or vessel.captain in [0, world.player]:
 		return false
-	if vessel.has("firm") and home.firm != vessel.firm:
+	var vessel_firm := int(vessel.get("firm", 0))
+	if vessel_firm > 0 and int(home.get("firm", 0)) != vessel_firm:
 		return false
-	if not vessel.has("firm") and home.owner != vessel.owner and not world.Dividends.can_manage(world, home):
+	if vessel_firm <= 0 and home.owner != vessel.owner and not world.Dividends.can_manage(world, home):
 		return false
 	if kind not in ["站属贸易", "站属采矿", "巡逻"]:
 		return false
@@ -1352,6 +1381,11 @@ static func run_module(world, station: Dictionary, kind: int, inventory: Station
 	var efficiency := StationCatalog.production_multiplier(station, kind)
 	if station.shortage == 0 and Industry.Module.HABITAT in station.modules:
 		efficiency += clampf(float(station.pop) / station.pop_cap,0,1) * clampf(0.25 + management * 0.015,0.25,0.6)
+	var st_firm := int(station.get("firm", 0))
+	if st_firm > 0:
+		var ops_pct := _firm_ops_bonus_pct(world, st_firm)
+		var policy_mult := 1.15 if str(station.get("company_policy", "balanced")) == "trade_hub" else 1.0
+		efficiency *= (1.0 + ops_pct / 200.0) * policy_mult
 	if kind == Industry.Module.YARD:
 		shipyard(world,station,inventory)
 	elif kind == Industry.Module.SOLAR:
@@ -1417,8 +1451,8 @@ static func operating_port(world, vessel: Dictionary) -> Dictionary:
 		return station
 	if int(vessel.get("lease",{}).get("port",0)) == station.id:
 		return station
-	if vessel.has("firm"):
-		return station if station.firm == vessel.firm else {}
+	if int(vessel.get("firm", 0)) > 0:
+		return station if station.firm == int(vessel.firm) else {}
 	if station.get("owner",-1) == vessel.owner:
 		return station
 	if vessel.owner != 0 and (station.manager == vessel.owner or world.firms.get(station.firm,{}).get("director",0) == vessel.owner):
@@ -1426,7 +1460,7 @@ static func operating_port(world, vessel: Dictionary) -> Dictionary:
 	return station if world.oversees(vessel.owner) and world.Dividends.can_manage(world, station) else {}
 
 static func personal_operator(vessel: Dictionary) -> bool:
-	return vessel.owner == 0 and not vessel.has("firm") and not vessel.has("station_owner") and not vessel.job.has("home_port")
+	return vessel.owner == 0 and int(vessel.get("firm", 0)) <= 0 and not vessel.has("station_owner") and not vessel.job.has("home_port")
 
 static func player_funds(world, vessel: Dictionary) -> int:
 	return world.active().wallet if personal_operator(vessel) else account_balance(world,vessel)
@@ -1441,8 +1475,9 @@ static func account_balance(world, vessel: Dictionary, except_order: int = 0) ->
 	var home := operating_port(world,vessel)
 	if not home.is_empty():
 		return world.Treasury.available(home,except_order)
-	if vessel.has("firm"):
-		return world.firms[vessel.firm].treasury
+	var firm_id := int(vessel.get("firm", 0))
+	if firm_id > 0:
+		return int(world.firms[firm_id].treasury) if world.firms.has(firm_id) else 0
 	if vessel.has("charter"):
 		return world.people.get(vessel.charter.operator,{}).get("wallet",0)
 	if vessel.owner == 0 and world.factions.has(vessel.flag):
@@ -1470,8 +1505,11 @@ static func pay(world, vessel: Dictionary, amount: int, category: String, except
 	var home := operating_port(world,vessel)
 	if not home.is_empty():
 		world.Treasury.post(world,home,amount,category,true,except_order)
-	elif vessel.has("firm"):
-		var firm: Dictionary = world.firms[vessel.firm]
+	elif int(vessel.get("firm", 0)) > 0:
+		var firm_id := int(vessel.firm)
+		if not world.firms.has(firm_id):
+			return
+		var firm: Dictionary = world.firms[firm_id]
 		firm.treasury += amount
 		firm.operating_profit += amount
 		if amount > 0:
@@ -1651,6 +1689,13 @@ static func exchange(world, vessel: Dictionary, station: Dictionary, ware: int, 
 		pay(world,vessel,quote.total,"货物销售")
 		remit_goods_tax(world,station.tariff_flag,quote.tax)
 		Diagnostics.transfer(world,vessel,"销售 " + world.WARES[ware],station.name,quote.total,qty,quote.tax,station.tariff_flag)
+		if int(vessel.get("firm", 0)) > 0 and quote.total > 0:
+			var ops_pct := _firm_ops_bonus_pct(world, int(vessel.firm))
+			if str(station.get("company_policy", "balanced")) == "trade_hub":
+				ops_pct += 10.0
+			var ops_bonus := roundi(float(quote.total) * (ops_pct / 200.0))
+			if ops_bonus > 0:
+				pay(world, vessel, ops_bonus, "运营议价加成")
 		var subsidy := 0
 		if fee > 0 and world.Treasury.post(world,station,-fee*qty,"应急运输",true,vessel.id):
 			subsidy = fee * qty
@@ -1662,6 +1707,63 @@ static func exchange(world, vessel: Dictionary, station: Dictionary, ware: int, 
 		Diagnostics.record(world,vessel,"内部调拨",{"port":station.id,"ware":ware,"units":qty,"loading":false})
 	release_reservation(world,vessel)
 	return true
+
+static func _stat_val(stats, key: String, fallback: int = 6) -> int:
+	if stats == null:
+		return fallback
+	var v = stats.get(key)
+	return fallback if v == null else int(v)
+
+static func pilot_bonus(world, vessel: Dictionary) -> Dictionary:
+	var pid: int = int(vessel.get("captain", 0))
+	if pid == 0 and int(vessel.get("owner", 0)) == world.player:
+		pid = world.player
+	var person = world.people.get(pid)
+	var stats = person.get("stats") if person != null else null
+	var s := _stat_val(stats, "stewardship", 6)
+	var d := _stat_val(stats, "diplomacy", 6)
+	var l := _stat_val(stats, "learning", 6)
+	var m := _stat_val(stats, "martial", 6)
+	return {
+		"person_id": pid,
+		"stewardship": s,
+		"diplomacy": d,
+		"learning": l,
+		"martial": m,
+		"trade_mult": 1.0 + maxf(0.0, float(s - 6)) * 0.03 + maxf(0.0, float(d - 6)) * 0.025,
+		"mine_mult": 1.0 + maxf(0.0, float(s - 6)) * 0.08,
+		"fuel_mult": clampf(1.0 - maxf(0.0, float(l - 6)) * 0.04, 0.60, 1.0),
+	}
+
+static func record_captain_experience(world, person_id: int, domain: String) -> void:
+	var person = world.people.get(person_id)
+	if person == null or not bool(person.get("alive")) or person.get("stats") == null:
+		return
+	var xp_map: Dictionary = world.campaign.get_or_add("captain_xp", {})
+	var xp: Dictionary = xp_map.get_or_add(person_id, {"trade": 0, "mine": 0, "patrol": 0})
+	xp[domain] = int(xp.get(domain, 0)) + 1
+	if int(xp[domain]) < 3:
+		return
+	xp[domain] = 0
+	var stats = person.get("stats")
+	var key := "stewardship"
+	var label := "管事"
+	if domain == "trade":
+		if _stat_val(stats, "diplomacy", 6) < _stat_val(stats, "stewardship", 6):
+			key = "diplomacy"
+			label = "交涉"
+	elif domain == "mine":
+		if _stat_val(stats, "learning", 6) < _stat_val(stats, "stewardship", 6):
+			key = "learning"
+			label = "学识"
+	elif domain == "patrol":
+		key = "martial"
+		label = "军事"
+	var cur := _stat_val(stats, key, 6)
+	if cur < 16:
+		stats.set(key, cur + 1)
+		if person_id == world.player or int(person.get("employer")) == world.player:
+			world.event("%s 在航运历练中精进，%s 提升至 %d。" % [str(person.get("name")), label, cur + 1])
 
 static func record_trade_delivery(world, vessel: Dictionary, port_id: int, ware: int, qty: int, sales: int, subsidy: int) -> void:
 	var book: Dictionary = vessel.job.get("trade_book", {})
@@ -1679,7 +1781,23 @@ static func record_trade_delivery(world, vessel: Dictionary, port_id: int, ware:
 	book.target = port_id
 	book.day = world.day
 	book.fuel_cost = ceili(float(book.fuel))
+	var pbonus := pilot_bonus(world, vessel)
+	var margin_bonus := 0
+	if book.sales > book.purchase and float(pbonus.trade_mult) > 1.0:
+		margin_bonus = roundi(float(book.sales - book.purchase) * (float(pbonus.trade_mult) - 1.0))
+		if margin_bonus > 0:
+			book.sales += margin_bonus
+			pay(world, vessel, margin_bonus, "航运议价加成")
 	book.profit = book.sales + book.subsidy - book.purchase - book.fuel_cost
+	if book.profit > 0 and int(vessel.get("captain", 0)) not in [0, world.player] and int(vessel.get("owner", 0)) == world.player:
+		var commission := maxi(1, roundi(float(book.profit) * 0.12))
+		if account_balance(world, vessel) >= commission:
+			pay(world, vessel, -commission, "船长提成")
+			world.credit(int(vessel.captain), commission)
+			Diagnostics.transfer(world, vessel, "船长提成", world.name_of(int(vessel.captain)), -commission)
+			book.profit -= commission
+	if int(pbonus.person_id) != 0 and book.profit > 0:
+		record_captain_experience(world, int(pbonus.person_id), "trade")
 	vessel.last_trade = book
 	if not vessel.has("first_trade"):
 		vessel.first_trade = book.duplicate()
@@ -2211,6 +2329,8 @@ static func trade_plan(world, vessel: Dictionary, search: Dictionary = {}) -> Di
 				elif ware == Industry.Ware.ENERGY and (Industry.Module.HABITAT in dest.modules or Industry.Module.CHEMICAL in dest.modules) and Industry.available(dest, Industry.Ware.ENERGY) < 20:
 					urgency *= 2.2
 				var score := freight_score(net,pickup.days,delivery.days) * depth_factor * urgency
+				if str(source.get("company_policy", "balanced")) == "trade_hub" or str(dest.get("company_policy", "balanced")) == "trade_hub":
+					score *= 1.15
 				if fee == 0:
 					score *= MerchantSecurity.system_risk_factor(world, dest.system)
 				score /= (1.0 + 0.12 * float(dest.get("inbound", {}).size()))
@@ -2925,7 +3045,7 @@ static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void
 	if vessel.has("construction_contract"):
 		world.ConstructionContract.advance(world,vessel)
 		return
-	if (vessel.owner != 0 or vessel.has("firm")) and vessel.dock != 0 and world.ports.has(vessel.dock):
+	if (vessel.owner != 0 or int(vessel.get("firm", 0)) > 0) and vessel.dock != 0 and world.ports.has(vessel.dock):
 		var depot: Dictionary = world.ports[vessel.dock]
 		if depot.build == 0 and allowed(world, vessel, depot) and not forbidden(vessel, depot):
 			if vessel.fuel < 50.0 and (not OperatingArea.automatic(vessel) or (not vessel.job.has("source") and Industry.available(depot, Industry.Ware.FUEL) > 0)):
@@ -2987,7 +3107,7 @@ static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void
 		supply_commander(world,vessel,duty_days)
 		return
 	if job.get("kind","") == "护航":
-		if (vessel.owner != 0 or vessel.has("firm")) and vessel.dock != 0:
+		if (vessel.owner != 0 or int(vessel.get("firm", 0)) > 0) and vessel.dock != 0:
 			var owner_ship := int(world.people[vessel.owner].ship) if world.people.has(vessel.owner) else 0
 			var leader_id: int = int(vessel.get("commander_id", owner_ship))
 			var lead: Dictionary = world.ships.get(leader_id,{})
@@ -3006,7 +3126,7 @@ static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void
 		vessel.job = {}
 		vessel.default_behavior = {}
 		return
-	var automatic: bool = (vessel.owner == 0 and not vessel.has("firm")) or job.get("automatic",false) or is_station_duty or (vessel.get("fleet_role","") == "MIMIC" and not vessel.default_behavior.has("source"))
+	var automatic: bool = (vessel.owner == 0 and int(vessel.get("firm", 0)) <= 0) or job.get("automatic",false) or is_station_duty or (vessel.get("fleet_role","") == "MIMIC" and not vessel.default_behavior.has("source"))
 	if automatic and not job.has("source"):
 		OperatingArea.apply_next(vessel)
 	if not job.has("source") and automatic and world.day >= job.get("retry_day",0):
@@ -3039,7 +3159,7 @@ static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void
 			job.phase = 0
 		# Heavily damaged idle hauler in space seeks a safe port with hull parts for repair first.
 		var max_hp_check := float(world.HULL_HP[vessel.kind])
-		if (vessel.owner != 0 or vessel.has("firm")) and vessel.dock == 0 and vessel.hp < max_hp_check * 0.55:
+		if (vessel.owner != 0 or int(vessel.get("firm", 0)) > 0) and vessel.dock == 0 and vessel.hp < max_hp_check * 0.55:
 			var coverage := OperatingArea.coverage(world, vessel)
 			var best_repair := {}
 			var best_days := 99999
@@ -3155,7 +3275,7 @@ static func step_ship(world, vessel: Dictionary, duty_days: float = 6.0) -> void
 		return
 	if exchange(world,vessel,goal,ware,int(vessel.reservation.qty) if loading else -int(vessel.cargo[ware])):
 		job.phase = 1 if loading or vessel.cargo[ware] > 0 else 0
-		if automatic and (vessel.owner != 0 or vessel.has("firm")) and vessel.fuel < 50.0:
+		if automatic and (vessel.owner != 0 or int(vessel.get("firm", 0)) > 0) and vessel.fuel < 50.0:
 			refuel_trader(world,vessel,goal)
 		if automatic and not loading and job.phase == 0:
 			job.erase("source")
@@ -3587,15 +3707,14 @@ static func board_passenger(world, person_id: int, ship_id: int, dest_port_id: i
 	var st_owner := int(vessel.get("station_owner", 0))
 	if st_owner > 0 and world.ports.has(st_owner):
 		world.Treasury.post(world, world.ports[st_owner], fare, "客运票款", false)
-	elif vessel.has("firm") and world.firms.has(int(vessel.firm)):
+	elif int(vessel.get("firm", 0)) > 0 and world.firms.has(int(vessel.firm)):
 		var f: Dictionary = world.firms[int(vessel.firm)]
 		f.treasury = int(f.treasury) + fare
 		f.revenue = int(f.get("revenue", 0)) + fare
 		f.operating_profit = int(f.get("operating_profit", 0)) + fare
-		world.Finances.record(world, int(f.director), {"id": int(vessel.firm), "name": f.name, "ledger_type": "company"}, "客运票款", fare, false, true)
+		world.Finances.record(world, int(f.director), {"id": int(vessel.firm), "name": f.name, "ledger_type": "company"}, "客运票款", fare, false, false)
 	elif int(vessel.owner) > 0 and world.people.has(int(vessel.owner)):
 		world.credit(int(vessel.owner), fare, vessel, "客运票款")
-		world.Finances.record(world, int(vessel.owner), vessel, "客运票款", fare, false, false)
 	elif world.ports.has(int(vessel.dock)):
 		world.Treasury.post(world, world.ports[int(vessel.dock)], fare, "客运票款", false)
 	vessel.passengers.append(person_id)
@@ -3796,7 +3915,7 @@ static func used_ship_sale_quote(world, ship_id: int, port_id: int) -> int:
 	if vessel.is_empty() or station.is_empty() or station.build != 0 or station.get("landing_only", false) or vessel.dock != port_id or not Hulls.model_limit(station, vessel.kind):
 		return 0
 	var owner: Dictionary = world.people.get(vessel.owner, {})
-	if owner.is_empty() or not owner.alive or owner.loc != port_id or vessel.captain != 0 or owner.ship == ship_id or vessel.has("charter") or vessel.has("firm") or not allowed(world, owner, station):
+	if owner.is_empty() or not owner.alive or owner.loc != port_id or vessel.captain != 0 or owner.ship == ship_id or vessel.has("charter") or int(vessel.get("firm", 0)) > 0 or not allowed(world, owner, station):
 		return 0
 	if vessel.get("passengers", []).size() > 0 or vessel.cargo.any(func(amount): return amount > 0) or not vessel.get("order_queue", []).is_empty() or vessel.has("commander_id") or vessel.has("construction_contract"):
 		return 0

@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_crisis_rules.schema.json",
+  "set": {
+    "mining.recovery_days": 22
+  }
+}

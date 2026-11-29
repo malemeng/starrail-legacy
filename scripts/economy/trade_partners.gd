@@ -15,7 +15,7 @@ static func cargo_ship(world, actor: Dictionary, port: int, company_market: bool
 		return 0
 	if ship.job.get("kind","") in ["站属贸易","站属采矿","施工配送"] or ship.has("construction_contract"):
 		return 0
-	if ship.has("firm"):
+	if int(ship.get("firm", 0)) > 0:
 		return ship.id if company_market and actor.id == world.player else 0
 	return ship.id if world.Hulls.operator_id(ship) == actor.id else 0
 
@@ -170,6 +170,8 @@ static func assets(world, kind: String, id: int, black: bool = false, market_com
 	if kind in ["player","person","company"]:
 		var holdings: Dictionary = {id:world.firms[id].treasury_shares} if kind=="company" else world.people[id].shares
 		for company: int in holdings:
+			if not world.firms.has(company):
+				continue
 			var free: int = int(holdings[company])-world.ShareExchange.reserved(world,"company",company,id) if kind=="player" else int(holdings[company])
 			asset(result,"company_share",company,free,world.firms[company].name+" · 公司股",world.Equity.overview(world,company).unit_price)
 	for site: Dictionary in world.ports.values():

@@ -1,0 +1,26 @@
+{
+  "$schema": "../../../../schemas/domains/economy_station_layouts.schema.json",
+  "models": [
+    {
+      "id": "frontier_guild.outpost_hub",
+      "name": "商盟前哨枢纽",
+      "short": "商盟枢纽",
+      "summary": "模块化边疆贸易前哨，仓储 +20%、护盾 +10%。",
+      "pop_mult": 1.0,
+      "storage_mult": 1.2,
+      "yard_mult": 1.0,
+      "industry_mult": 1.0,
+      "hightech_mult": 1.0,
+      "shield_mult": 1.1,
+      "extra_nodes": 1,
+      "skin": 0
+    },
+    {
+      "id": "truss",
+      "op": "patch",
+      "set": {
+        "storage_mult": 1.35
+      }
+    }
+  ]
+}

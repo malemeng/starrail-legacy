@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/events_authored.schema.json",
+  "title": "Starrail Legacy Authored Events (data/events/*.json)",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      { "$ref": "#/$defs/authored_event_record" },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/array_record_patch" }
+    ]
+  },
+  "$defs": {
+    "authored_event_record": {
+      "type": "object",
+      "required": ["id", "title", "body", "on_action", "options"],
+      "properties": {
+        "op": { "enum": ["add", "override"] },
+        "$op": { "enum": ["add", "override"] },
+        "id": { "$ref": "../common/patch_ops.schema.json#/$defs/any_id" },
+        "on_action": {
+          "enum": [
+            "on_dock_regular_port",
+            "on_dock_wild_port",
+            "on_trade",
+            "on_monthly_pulse",
+            "on_battle_victory",
+            "on_ship_captured",
+            "on_succession",
+            "on_hyperspace_jump"
+          ]
+        },
+        "title": { "type": "string", "minLength": 1 },
+        "body": { "type": "string", "minLength": 1 },
+        "base_weight": { "type": "number", "minimum": 0 },
+        "cooldown_days": { "type": "integer", "minimum": 0 },
+        "allow_queue": { "type": "boolean" },
+        "trigger": { "type": "object" },
+        "pending_requires": { "type": "object" },
+        "weight_multipliers": { "type": "array" },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "requires": { "type": "object" },
+              "effects": { "type": "object" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

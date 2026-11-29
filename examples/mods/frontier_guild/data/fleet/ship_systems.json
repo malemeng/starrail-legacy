@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../../schemas/domains/fleet_ship_systems.schema.json",
+  "frontier_guild.surge_drive": {
+    "id": "frontier_guild.surge_drive",
+    "name": "商盟过载推进",
+    "label": "过载推进",
+    "effect": "maneuver",
+    "description": "短时间大幅提升航速与转向，便于护航艇快速脱离火力网。",
+    "duration": 2.4,
+    "cool": 10.0,
+    "flux": 18.0,
+    "speed": 1.45,
+    "turn": 1.35,
+    "accel": 1.5
+  },
+  "maneuveringjets": {
+    "op": "patch",
+    "set": {
+      "cool": 7.5
+    }
+  }
+}

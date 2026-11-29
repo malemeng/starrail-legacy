@@ -293,6 +293,24 @@ static func hull_impact(world, vessel: Dictionary, amount: float, damage_type: i
 	if cell_id >= 0 and previous > 0.0 and vessel.battle.armor_grid[cell_id] <= 0.0:
 		world.combat_event("breach", point, vessel.system, direction, clampf(breach/20.0, 0.45, 2.0))
 
+static func _firm_fleet_mult(world, vessel: Dictionary) -> float:
+	if world == null:
+		return 1.0
+	var fid: int = int(vessel.get("firm", vessel.get("privateer_firm", 0)))
+	if fid <= 0 and vessel.has("defense_port"):
+		var ports_v: Variant = world.get("ports")
+		if ports_v is Dictionary:
+			var dsite: Dictionary = ports_v.get(int(vessel.defense_port), {})
+			fid = int(dsite.get("firm", 0))
+	if fid <= 0:
+		return 1.0
+	var firms_v: Variant = world.get("firms")
+	var execs_v: Variant = world.get("Executives")
+	if not (firms_v is Dictionary) or not firms_v.has(fid) or execs_v == null:
+		return 1.0
+	var pct := float(execs_v.bonuses(world, fid).get("fleet_power_pct", 0.0))
+	return 1.0 + clampf(pct, 0.0, 40.0) / 100.0
+
 static func hit(world, vessel: Dictionary, amount: float, damage_type: int, point: Vector2, direction: Vector2, beam: bool = false, emp: float = 0.0, on_shield: bool = true) -> void:
 	if phased(vessel) or amount <= 0.0 or damage_type < 0 or damage_type >= Hulls.SHIELD_MULT.size():
 		return
@@ -302,6 +320,15 @@ static func hit(world, vessel: Dictionary, amount: float, damage_type: int, poin
 		amount *= float(state.vulnerability)
 	if state.system_time > 0.0:
 		amount *= float(state.get("active_profile",{}).get("damage_taken",1.0))
+	var def_mult: float = _firm_fleet_mult(world, vessel)
+	if def_mult > 1.0:
+		amount /= (1.0 + (def_mult - 1.0) * 0.5)
+	if vessel.has("defense_port") and world != null:
+		var ports_v: Variant = world.get("ports")
+		if ports_v is Dictionary:
+			var dport: Dictionary = ports_v.get(int(vessel.defense_port), {})
+			if int(dport.get("firm", 0)) > 0 and str(dport.get("company_policy", "balanced")) == "fortress":
+				amount *= 0.85
 	var incoming := amount
 	if on_shield and ready(vessel) and Defenses.covered(vessel, point):
 		var multiplier: float = Hulls.SHIELD_MULT[damage_type] * float(Hulls.MODELS[vessel.kind].get("shield_efficiency", 1.0))
@@ -435,7 +462,7 @@ static func _fire_slot_prepared(world, vessel: Dictionary, index: int, endpoint:
 			flag_threat(world.ships[target_id],vessel.id)
 	var shot_state := {"pos":point, "vel":direction * spec.speed, "speed":spec.speed, "life":reach / maxf(spec.speed, 1.0),
 		"system":vessel.system,"ship":vessel.id,"flag":vessel.flag,"raid":vessel.raid,"credit":Hulls.combat_credit(vessel),
-		"damage":spec.damage * modifier.get("damage",1.0),"type":spec.type,"missile":missile,"target":target_id,"hp":14.0,"emp":spec.get("emp", 0.0)}
+		"damage":spec.damage * modifier.get("damage",1.0) * _firm_fleet_mult(world, vessel),"type":spec.type,"missile":missile,"target":target_id,"hp":14.0,"emp":spec.get("emp", 0.0)}
 	if spec.get("beam", false):
 		var end := point + direction * reach
 		var contact := trace(world, shot_state, point, end)

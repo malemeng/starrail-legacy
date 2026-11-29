@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/campaign_orbits.schema.json",
+  "title": "Starrail Legacy Orbits (data/campaign/orbits.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    {
+      "type": "object",
+      "properties": {
+        "stellar_mu": { "type": "number", "exclusiveMinimum": 0 },
+        "reference_star_radius": { "type": "number", "exclusiveMinimum": 0 },
+        "rock_mu_density": { "type": "number", "exclusiveMinimum": 0 },
+        "giant_mu_density": { "type": "number", "exclusiveMinimum": 0 },
+        "softening": { "type": "number", "minimum": 0 },
+        "surface_spin_speed": { "type": "number" },
+        "station_spin_days": { "type": "number", "exclusiveMinimum": 0 },
+        "binary_outer_orbit_ratio": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    }
+  ]
+}

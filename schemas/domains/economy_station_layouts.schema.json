@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/economy_station_layouts.schema.json",
+  "title": "Starrail Legacy Station Layouts (data/economy/station_layouts.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    {
+      "type": "object",
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["id", "name"],
+                "properties": {
+                  "op": { "enum": ["add", "override"] },
+                  "$op": { "enum": ["add", "override"] },
+                  "id": { "$ref": "../common/patch_ops.schema.json#/$defs/any_id" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "short": { "type": "string" },
+                  "summary": { "type": "string" },
+                  "pop_mult": { "type": "number", "exclusiveMinimum": 0 },
+                  "storage_mult": { "type": "number", "exclusiveMinimum": 0 },
+                  "yard_mult": { "type": "number", "exclusiveMinimum": 0 },
+                  "industry_mult": { "type": "number", "exclusiveMinimum": 0 },
+                  "hightech_mult": { "type": "number", "exclusiveMinimum": 0 },
+                  "shield_mult": { "type": "number", "exclusiveMinimum": 0 },
+                  "extra_nodes": { "type": "integer", "minimum": 0 },
+                  "skin": { "type": "integer", "minimum": 0 }
+                }
+              },
+              { "$ref": "../common/patch_ops.schema.json#/$defs/array_record_patch" }
+            ]
+          }
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["level", "slots", "pop_cap", "span", "canvas"],
+                "properties": {
+                  "op": { "enum": ["add", "override"] },
+                  "$op": { "enum": ["add", "override"] },
+                  "level": { "type": "integer", "minimum": 1, "maximum": 20 },
+                  "slots": { "type": "integer", "minimum": 1 },
+                  "pop_cap": { "type": "number", "exclusiveMinimum": 0 },
+                  "span": { "type": "number", "exclusiveMinimum": 0 },
+                  "canvas": { "type": "number", "exclusiveMinimum": 0 }
+                }
+              },
+              {
+                "allOf": [
+                  { "$ref": "../common/patch_ops.schema.json#/$defs/patch_primitives" },
+                  {
+                    "type": "object",
+                    "required": ["level"],
+                    "properties": {
+                      "level": { "type": "integer", "minimum": 1, "maximum": 20 },
+                      "op": { "const": "patch" },
+                      "$op": { "const": "patch" }
+                    },
+                    "anyOf": [
+                      { "required": ["op"] },
+                      { "required": ["$op"] }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

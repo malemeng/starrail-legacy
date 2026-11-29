@@ -40,6 +40,14 @@ func check_dock_navigation(game) -> void:
 		check(back.text == "返回泊位" and dock.stage.get_global_rect().encloses(back.get_global_rect()),
 			"berth navigation fits within the dock in " + section)
 		if section == "yard":
+			var station: Dictionary = game.world.ports[dock.station_id]
+			for kind in station.hulls.size():
+				if game.Hulls.model_limit(station, kind):
+					station.hulls[kind] = maxi(1, int(station.hulls[kind]))
+			game.refresh()
+			await process_frame
+			await process_frame
+			back = menu.get_child(0)
 			var original_y := back.global_position.y
 			details.scroll_vertical = 250
 			list.scroll_vertical = 180

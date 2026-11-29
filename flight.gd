@@ -15,6 +15,7 @@ const FLIGHT_DAYS_PER_SECOND := 1.0
 const PORT_DAYS_PER_SECOND := [0.0, FLIGHT_DAYS_PER_SECOND, 3.0, 9.0, 20.0, 45.0]
 const CRUISE_SPEED_SCALE := 125.0
 const COMBAT_SPEED_SCALE := 88.0
+const MINING_RANGE := 110.0
 
 var game
 var accumulated := 0.0
@@ -26,22 +27,36 @@ var sensor_countdown := 0.0
 var scanning_threats := false
 var autopilot_engaged := false
 var fleet_context: Dictionary = {}
+var mining_active := false
+var mining_progress := 0.0
+var mining_extracted := 0
+var mining_beams: Array[Dictionary] = []
+var mining_sparks: Array[Dictionary] = []
 
 func reset(keep_battle: bool = false) -> void:
+	accumulated = 0.0
+	civil_motion.clear()
+	sensor_countdown = 0.0
+	sensor_reading.clear()
+	mining_active = false
+	mining_progress = 0.0
+	mining_extracted = 0
+	mining_beams.clear()
+	mining_sparks.clear()
+	if not is_instance_valid(game):
+		return
+	game.waypoint_live = false
+	game.waypoint_tracking = Callable()
+	game.waypoint_arrived = Callable()
+	if game.world == null:
+		return
 	var vessel: Dictionary = game.world.ride()
 	if vessel.get("layer", false):
 		game.world.stream_hyperspace(vessel.galpos)
 	if not vessel.is_empty() and not keep_battle:
 		vessel.battle.motion = Vector2.ZERO
 		Battle.shield(vessel, false)
-	accumulated = 0.0
-	civil_motion.clear()
-	sensor_countdown = 0.0
-	sensor_reading.clear()
 	game.world.projectiles.clear()
-	game.waypoint_live = false
-	game.waypoint_tracking = Callable()
-	game.waypoint_arrived = Callable()
 
 func target(vessel: Dictionary, find_range: float, first_visible: bool = false) -> int:
 	var nearest := find_range * find_range
@@ -303,13 +318,181 @@ func salvage() -> void:
 			game.update_header()
 			game.assets_changed()
 			return
-	if vessel.pos.distance_to(system.field) < 95:
-		mine_field()
+	var belt := nearest_belt(system, vessel.pos)
+	if vessel.pos.distance_to(belt.pos) < MINING_RANGE:
+		if game.agent_bridge != null:
+			mine_field()
+		else:
+			toggle_mining()
 	elif Celestial.survey(world,vessel):
 		game.say(world.chronicle[0][1])
 		game.update_header()
 	else:
 		game.say("靠近矿带、残骸或行星，再按 G。")
+
+static func nearest_belt(region: Dictionary, pos: Vector2) -> Dictionary:
+	var best := {
+		"name": "主矿带",
+		"pos": Vector2(region.field),
+		"angle": float(region.get("belt_angle", 0.0)),
+		"width": float(region.get("belt_width", 0.7)),
+		"rocks": int(region.get("rock_count", 17)),
+	}
+	var best_d := pos.distance_squared_to(best.pos)
+	for sub: Dictionary in region.get("sub_fields", []):
+		var sp := Vector2(sub.pos)
+		var d := pos.distance_squared_to(sp)
+		if d < best_d:
+			best_d = d
+			best = {
+				"name": str(sub.get("name", "外环矿带")),
+				"pos": sp,
+				"angle": float(sub.get("angle", 0.0)),
+				"width": float(sub.get("width", 0.7)),
+				"rocks": int(sub.get("rocks", 24)),
+			}
+	return best
+
+static func belt_rock_pos(belt: Dictionary, index: int) -> Vector2:
+	var angle: float = index * 2.399 + float(belt.angle)
+	var offset := (Vector2.from_angle(angle) * (18.0 + index * 4.4)) * Vector2(1.0, float(belt.width))
+	return Vector2(belt.pos) + offset.rotated(float(belt.angle))
+
+func mining_fleet(world, vessel: Dictionary, belt_pos: Vector2) -> Array[Dictionary]:
+	var miners: Array[Dictionary] = []
+	if int(Hulls.MODELS[vessel.kind].mine) > 0 and world.cargo_free(vessel) > 0:
+		miners.append(vessel)
+	for other: Dictionary in world.ships.values():
+		if other.id != vessel.id and other.system == vessel.system and other.dock == 0 and not other.layer and escort(other, vessel):
+			if int(Hulls.MODELS[other.kind].mine) > 0 and world.cargo_free(other) > 0 and Vector2(other.pos).distance_to(belt_pos) < MINING_RANGE + 55.0:
+				miners.append(other)
+	return miners
+
+func stop_mining(reason: String = "") -> void:
+	var was_active := mining_active
+	var total := mining_extracted
+	mining_active = false
+	mining_progress = 0.0
+	mining_extracted = 0
+	mining_beams.clear()
+	if was_active and not reason.is_empty():
+		var suffix := "（本次共采得 %d 单位矿石）" % total if total > 0 else ""
+		game.say(reason + suffix)
+	if was_active:
+		game.update_header()
+
+func toggle_mining() -> void:
+	if mining_active:
+		stop_mining("已停止采矿。")
+		return
+	var world = game.world
+	var vessel: Dictionary = world.ride()
+	if vessel.is_empty() or game.galaxy or vessel.dock != 0 or vessel.locked:
+		game.say("请在矿带附近脱离交火后采集。")
+		return
+	var region: Dictionary = world.systems[vessel.system]
+	var belt := nearest_belt(region, vessel.pos)
+	if vessel.pos.distance_to(belt.pos) >= MINING_RANGE:
+		game.say("请再靠近矿带。")
+		return
+	if region.ore <= 0:
+		game.say("矿带已采空。")
+		return
+	if mining_fleet(world, vessel, belt.pos).is_empty():
+		game.say("货舱已满或舰队没有采矿能力。" if world.cargo_free(vessel) == 0 else "本船及附近护航舰均无采矿能力或货舱已满。")
+		return
+	if float(vessel.fuel) < 0.25:
+		game.say("燃料不足，无法启动采矿激光。")
+		return
+	mining_active = true
+	mining_progress = 0.0
+	mining_extracted = 0
+	game.say("已启动持续采矿激光（%s），移动或再按 G 可随时停止。" % belt.name)
+
+func _step_mining(delta: float, vessel: Dictionary, controls: Vector2) -> void:
+	var idx := mining_sparks.size() - 1
+	while idx >= 0:
+		var sp: Dictionary = mining_sparks[idx]
+		sp.life -= delta
+		if sp.life <= 0.0:
+			mining_sparks.remove_at(idx)
+		else:
+			sp.pos += sp.vel * delta
+		idx -= 1
+	if not mining_active:
+		mining_beams.clear()
+		return
+	var world = game.world
+	if vessel.is_empty() or game.galaxy or vessel.dock != 0 or vessel.locked:
+		stop_mining("交火或状态变化，采矿已中断。")
+		return
+	if not controls.is_zero_approx() and not game.waypoint_live:
+		stop_mining("手动机动，采矿已停止。")
+		return
+	var region: Dictionary = world.systems[vessel.system]
+	if region.ore <= 0:
+		stop_mining("矿带已采空。")
+		return
+	var belt := nearest_belt(region, vessel.pos)
+	if vessel.pos.distance_to(belt.pos) >= MINING_RANGE:
+		stop_mining("已离开矿带开采范围。")
+		return
+	var miners := mining_fleet(world, vessel, belt.pos)
+	if miners.is_empty():
+		stop_mining("舰队货舱已满，采矿完成。")
+		return
+	var total_power := 0
+	for m: Dictionary in miners:
+		total_power += int(Hulls.MODELS[m.kind].mine)
+	var pbonus := Economy.pilot_bonus(world, vessel)
+	var rate := maxf(1.2, float(total_power) * 0.65 * float(pbonus.mine_mult))
+	var unit_fuel := 0.25 * float(pbonus.fuel_mult)
+	mining_progress += rate * delta
+	var extracted_now := 0
+	while mining_progress >= 1.0 and region.ore > 0:
+		if float(vessel.fuel) < unit_fuel:
+			stop_mining("燃料不足，采矿已停止。")
+			return
+		var target_miner := {}
+		for m: Dictionary in miners:
+			if world.cargo_free(m) > 0:
+				target_miner = m
+				break
+		if target_miner.is_empty():
+			stop_mining("舰队货舱已满，采矿完成。")
+			return
+		mining_progress -= 1.0
+		vessel.fuel = maxf(0.0, float(vessel.fuel) - unit_fuel)
+		region.ore -= 1
+		target_miner.cargo[0] += 1
+		Economy.record_mining(world, vessel.system, 1)
+		world.combat_event("mine", vessel.pos, vessel.system)
+		mining_extracted += 1
+		extracted_now += 1
+		if mining_extracted % 6 == 0 and int(pbonus.person_id) != 0:
+			Economy.record_captain_experience(world, int(pbonus.person_id), "mine")
+	if extracted_now > 0:
+		game.update_header()
+	mining_beams.clear()
+	var rock_count := maxi(1, int(belt.rocks))
+	for m_i in range(miners.size()):
+		var miner: Dictionary = miners[m_i]
+		if world.cargo_free(miner) <= 0:
+			continue
+		var best_rock := Vector2(belt.pos)
+		var best_d := INF
+		var start_idx := (m_i * 5) % rock_count
+		for step_i in range(mini(12, rock_count)):
+			var rpos := belt_rock_pos(belt, (start_idx + step_i) % rock_count)
+			var d := Vector2(miner.pos).distance_squared_to(rpos)
+			if d < best_d:
+				best_d = d
+				best_rock = rpos
+		var bow: Vector2 = Vector2(miner.pos) + Vector2.from_angle(float(miner.heading)) * (8.0 + float(Hulls.MODELS[miner.kind].size) * 4.0)
+		mining_beams.append({"from": bow, "to": best_rock, "power": float(Hulls.MODELS[miner.kind].mine)})
+		if randf() < 0.35 and mining_sparks.size() < 48:
+			var away := (bow - best_rock).normalized().rotated(randf_range(-1.1, 1.1))
+			mining_sparks.append({"pos": best_rock, "vel": away * randf_range(18.0, 48.0), "life": 0.35, "max_life": 0.35})
 
 func mine_field() -> void:
 	var world = game.world
@@ -318,14 +501,17 @@ func mine_field() -> void:
 		game.say("请在矿带附近脱离交火后采集。")
 		return
 	var region: Dictionary = world.systems[vessel.system]
-	if vessel.pos.distance_to(region.field) >= 95.0:
+	var belt := nearest_belt(region, vessel.pos)
+	if vessel.pos.distance_to(belt.pos) >= MINING_RANGE:
 		game.say("请再靠近矿带。")
 		return
-	var moved := mini(Hulls.MODELS[vessel.kind].mine, mini(world.cargo_free(vessel), region.ore))
+	var pbonus := Economy.pilot_bonus(world, vessel)
+	var mine_cap := roundi(float(Hulls.MODELS[vessel.kind].mine) * float(pbonus.mine_mult))
+	var moved := mini(mine_cap, mini(world.cargo_free(vessel), region.ore))
 	if moved <= 0:
 		game.say("货舱已满，请先腾出仓位。" if world.cargo_free(vessel) == 0 else ("矿带已采空。" if region.ore <= 0 else "本船没有采矿能力。"))
 		return
-	var fuel_cost := maxf(2.0, float(moved) * 0.25)
+	var fuel_cost := maxf(1.5, float(moved) * 0.25 * float(pbonus.fuel_mult))
 	if float(vessel.fuel) < fuel_cost:
 		game.say("燃料不足，需至少 %.1f 单位燃料才能在矿带作业（当前 %.1f）。" % [fuel_cost, float(vessel.fuel)])
 		return
@@ -333,6 +519,8 @@ func mine_field() -> void:
 	region.ore -= moved
 	vessel.cargo[0] += moved
 	Economy.record_mining(world, vessel.system, moved)
+	if int(pbonus.person_id) != 0:
+		Economy.record_captain_experience(world, int(pbonus.person_id), "mine")
 	world.tick(2)
 	world.combat_event("mine", vessel.pos, vessel.system)
 	var threshold := maxi(1, int(world.Crises.rules.mining.threshold))
@@ -1035,14 +1223,17 @@ func step(delta: float, controls: Vector2 = Vector2.ZERO, shield_held: bool = fa
 			var field := "galpos" if game.galaxy else "pos"
 			var travel_delta := delta * pace
 			var accel := float(model.get("acceleration", 260.0 * model.speed / (1.0 + 0.2 * model.size)))
-			state.motion = state.motion.move_toward(Battle.Abilities.heading_input(vessel,controls,ability).normalized() * flight_speed, accel * float(ability.get("accel",1.0)) * (boost_mult if boosting else 1.0) * travel_delta / load_factor(vessel))
+			var desired_vel: Vector2 = Battle.Abilities.heading_input(vessel,controls,ability).normalized() * flight_speed
+			if game.waypoint_live and not controls.is_zero_approx():
+				desired_vel *= maxf(0.05, cos(absf(angle_difference(vessel.heading, controls.angle()))))
+			state.motion = state.motion.move_toward(desired_vel, accel * float(ability.get("accel",1.0)) * (boost_mult if boosting else 1.0) * travel_delta / load_factor(vessel))
 			if game.galaxy and vessel.fuel <= 0:
 				state.motion = Vector2.ZERO
 			var displacement: Vector2 = state.motion * travel_delta
 			if game.waypoint_live:
 				displacement = displacement.limit_length(Vector2(vessel[field]).distance_to(game.waypoint))
 			if game.galaxy:
-				var fuel_cost := Hyperspace.fuel_for_distance(model,displacement.length())
+				var fuel_cost := Hyperspace.fuel_for_distance(model,displacement.length()) * float(Economy.pilot_bonus(world, vessel).fuel_mult)
 				if fuel_cost > vessel.fuel:
 					displacement *= vessel.fuel / fuel_cost
 				vessel.fuel = maxf(0.0,vessel.fuel-fuel_cost)
@@ -1053,14 +1244,19 @@ func step(delta: float, controls: Vector2 = Vector2.ZERO, shield_held: bool = fa
 				for other in world.ships.values():
 					if other.layer and escort(other,vessel):
 						other.galpos = vessel.galpos + Vector2(-22, 22)
-			if not game.galaxy and cursor and Vector2(vessel.pos).distance_squared_to(aim) > 48.0:
-				vessel.heading = rotate_toward(vessel.heading, (aim - Vector2(vessel.pos)).angle(), deg_to_rad(float(model.turn_rate)) * float(ability.get("turn",1.0)) * delta)
+			var turn_step := deg_to_rad(float(model.turn_rate)) * float(ability.get("turn",1.0)) * (travel_delta if game.waypoint_live else delta)
+			if not game.galaxy and (not game.waypoint_live or aiming) and cursor and Vector2(vessel.pos).distance_squared_to(aim) > 48.0:
+				vessel.heading = rotate_toward(vessel.heading, (aim - Vector2(vessel.pos)).angle(), turn_step)
+			elif game.waypoint_live and not controls.is_zero_approx():
+				vessel.heading = rotate_toward(vessel.heading, controls.angle(), turn_step)
 			elif state.motion.length() > 8:
-				vessel.heading = rotate_toward(vessel.heading, state.motion.angle(), deg_to_rad(float(model.turn_rate)) * float(ability.get("turn",1.0)) * delta)
+				vessel.heading = rotate_toward(vessel.heading, state.motion.angle(), turn_step)
 			Battle.shield(vessel, not game.galaxy and shield_held, aim if cursor else Vector2.INF)
 		if not game.galaxy:
 			combat(vessel, delta, aiming, aim,true)
+		_step_mining(delta, vessel, controls)
 	elif not vessel.is_empty():
+		_step_mining(delta, vessel, Vector2.ZERO)
 		Battle.shield(vessel, false)
 		Battle.tick(vessel, delta, world)
 	if not world.attention and not world.succession:

@@ -1,0 +1,26 @@
+[
+  {
+    "id": "frontier_guild.guild_charter",
+    "on_action": "on_dock_regular_port",
+    "title": "商盟特许状换签",
+    "body": "港务监督处的商盟代表提出重新核验过境特许状，按规程换签可获得补给折扣，或私下通融以节省停留时间。",
+    "base_weight": 8,
+    "cooldown_days": 45,
+    "allow_queue": true,
+    "options": [
+      {
+        "id": "renew",
+        "label": "按规程核验换签",
+        "effects": {
+          "credits": -10,
+          "opinion": 5
+        }
+      },
+      {
+        "id": "decline",
+        "label": "婉拒并直接离港",
+        "effects": {}
+      }
+    ]
+  }
+]

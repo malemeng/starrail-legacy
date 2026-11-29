@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/campaign_sector.schema.json",
+  "title": "Starrail Legacy Campaign Sector Config (data/campaign/sector.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    { "type": "object" }
+  ]
+}

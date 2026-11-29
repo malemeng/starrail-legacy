@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/campaign_securities_laws.schema.json",
+  "title": "Starrail Legacy Securities Laws (data/campaign/securities_laws.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    {
+      "type": "object",
+      "properties": {
+        "regimes": { "type": "object" },
+        "codes": { "type": "object" },
+        "permit_days": { "type": "integer", "minimum": 1 },
+        "minimum_regulator_opinion": { "type": "number" }
+      }
+    }
+  ]
+}

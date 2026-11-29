@@ -64,6 +64,18 @@ const ERROR_HINTS := {
 		"hint": "该空间站正在扩建或升级施工中，请推进时间等待完工。",
 		"suggested_actions": ["wait", "step", "observe"],
 	},
+	"invalid_actor": {
+		"hint": "当前竞技场绑定角色 ID 无效或不存在。",
+		"suggested_actions": ["observe"],
+	},
+	"actor_dead": {
+		"hint": "当前竞技场绑定角色已阵亡或去世，无法继续执行指令。",
+		"suggested_actions": ["observe"],
+	},
+	"arena_action_forbidden": {
+		"hint": "竞技场绑定角色仅可执行所属角色范围内的经营与航行指令。",
+		"suggested_actions": ["describe_actions", "observe"],
+	},
 }
 
 var _entries: Dictionary = {} # action_name -> spec Dictionary
@@ -150,6 +162,7 @@ func describe_actions(bridge, domain_filter: String = "", action_filter: String 
 			"description": entry.description,
 			"context": entry.context,
 			"available": available,
+			"required": entry.required.duplicate(),
 			"inputSchema": {
 				"type": "object",
 				"properties": entry.params,
@@ -308,9 +321,38 @@ func _register_builtin_schemas() -> void:
 		"params": {"ship": {"type": "integer"}, "name": {"type": "string"}}, "required": ["ship", "name"]})
 	register({"name": "contribute_ship", "domain": "equity", "description": "将自有舰船转入自己担任董事长的公司。",
 		"params": {"ship": {"type": "integer"}, "firm": {"type": "integer"}}, "required": ["ship", "firm"]})
-	register({"name": "start_pretext", "domain": "politics", "description": "针对竞争企业发起商战借口。"})
-	register({"name": "declare_company_war", "domain": "politics", "description": "正式向竞争企业宣战。"})
-	register({"name": "sign_company_peace", "domain": "politics", "description": "与交战企业签署停战协议。"})
+	register({"name": "appoint_executive", "domain": "equity", "description": "任命公司高管（cfo/coo/admiral/counsel）。",
+		"params": {"firm": {"type": "integer"}, "role": {"type": "string"}, "person": {"type": "integer"}}, "required": ["firm", "role", "person"]})
+	register({"name": "dismiss_executive", "domain": "equity", "description": "解职公司高管。",
+		"params": {"firm": {"type": "integer"}, "role": {"type": "string"}}, "required": ["firm", "role"]})
+	register({"name": "configure_autopilot", "domain": "equity", "description": "设置公司“甩手掌柜”全权托管与经营红线。",
+		"params": {"firm": {"type": "integer"}, "enabled": {"type": "boolean"}, "risk": {"type": "string"}, "min_cash": {"type": "integer"}, "auto_dividend": {"type": "boolean"}}, "required": ["firm", "enabled"]})
+	register({"name": "batch_fleet_mode", "domain": "equity", "description": "批量指派公司舰队模式（auto_trade/auto_mine/patrol/manual）。",
+		"params": {"firm": {"type": "integer"}, "mode": {"type": "string"}}, "required": ["firm", "mode"]})
+	register({"name": "set_station_policy", "domain": "equity", "description": "设置公司直辖空间站运营策略（balanced/trade_hub/fortress）。",
+		"params": {"firm": {"type": "integer"}, "port": {"type": "integer"}, "policy": {"type": "string"}}, "required": ["firm", "port", "policy"]})
+	register({"name": "company_buyback", "domain": "equity", "description": "使用公司资金回购在外流通股。",
+		"params": {"firm": {"type": "integer"}, "shares": {"type": "integer"}}, "required": ["firm", "shares"]})
+	register({"name": "issue_company_bond", "domain": "equity", "description": "发行公司债券融资。",
+		"params": {"firm": {"type": "integer"}, "principal": {"type": "integer"}, "term_days": {"type": "integer"}}, "required": ["firm", "principal"]})
+	register({"name": "tender_offer", "domain": "equity", "description": "向目标公司发起要约收购。",
+		"params": {"acquirer": {"type": "integer"}, "target": {"type": "integer"}, "offer_price": {"type": "integer"}}, "required": ["acquirer", "target", "offer_price"]})
+	register({"name": "start_corporate_scheme", "domain": "politics", "description": "发起商战密谋（short_rumor/trade_espionage/turn_exec）。",
+		"params": {"target_firm": {"type": "integer"}, "kind": {"type": "string"}, "sponsor_firm": {"type": "integer"}}, "required": ["target_firm", "kind"]})
+	register({"name": "fund_scheme", "domain": "politics", "description": "为当前进行中的密谋追加一档经费以加快推进进度。",
+		"params": {}, "required": []})
+	register({"name": "resolve_scheme", "domain": "politics", "description": "当密谋进度达到第 3 阶段时结算并兑现密谋成果。",
+		"params": {}, "required": []})
+	register({"name": "declare_firm_war", "domain": "politics", "description": "公司对竞争公司直接发起商业战争。",
+		"params": {"firm": {"type": "integer"}, "target_firm": {"type": "integer"}}, "required": ["firm", "target_firm"]})
+	register({"name": "settle_firm_war", "domain": "politics", "description": "结算公司间商业战争并处理赔款与空间站割让。",
+		"params": {"firm": {"type": "integer"}, "target_firm": {"type": "integer"}, "winner": {"type": "string"}, "cede_station": {"type": "integer"}}, "required": ["firm", "target_firm"]})
+	register({"name": "start_pretext", "domain": "politics", "description": "针对竞争势力发起公司私掠战争借口（tariff_dispute/asset_seizure/privateer_incident）。",
+		"params": {"firm_id": {"type": "integer"}, "target_flag": {"type": "integer"}, "kind": {"type": "string"}}, "required": ["firm_id", "target_flag"]})
+	register({"name": "declare_company_war", "domain": "politics", "description": "凭已就绪的战争借口向目标势力发起公司私掠宣战。",
+		"params": {"firm_id": {"type": "integer"}, "target_flag": {"type": "integer"}}, "required": ["firm_id", "target_flag"]})
+	register({"name": "sign_company_peace", "domain": "politics", "description": "与交战势力签署公司私掠停战协议。",
+		"params": {"firm_id": {"type": "integer"}, "target_flag": {"type": "integer"}}, "required": ["firm_id", "target_flag"]})
 	register({"name": "event_choice", "domain": "politics", "description": "处理待办叙事事件选项。",
 		"params": {"event_id": {"type": "string"}, "option_index": {"type": "integer"}}, "required": ["event_id", "option_index"]})
 

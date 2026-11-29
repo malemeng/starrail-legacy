@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/economy_station_mounts.schema.json",
+  "title": "Starrail Legacy Station Mounts (data/economy/station_mounts.json)",
+  "allOf": [
+    { "$ref": "../common/patch_ops.schema.json#/$defs/doc_patch" },
+    {
+      "type": "object",
+      "additionalProperties": true
+    }
+  ]
+}

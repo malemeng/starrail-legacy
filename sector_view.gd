@@ -547,22 +547,55 @@ func local_map(world, vessel: Dictionary, system_index: int) -> void:
 		draw_sensor_envelope(vessel, vessel.pos)
 	celestial_markers(system, vessel)
 	var tone := Color("91a7b7")
-	for index in range(system.get("rock_count",17)):
-		var angle: float = index * 2.399 + system.get("belt_angle",0.0)
-		var offset := (Vector2.from_angle(angle) * (14.0 + index*3.8)) * Vector2(1,system.get("belt_width",0.7))
-		var rock_pos: Vector2 = system.field + offset.rotated(system.get("belt_angle",0.0))
-		var rock := screen(rock_pos)
-		var radius := (3 + index % 8) * zoom
-		if radius < 0.8 or not Rect2(Vector2.ZERO,size).grow(radius+1).has_point(rock):
-			continue
-		var outline := PackedVector2Array()
-		for vertex in range(6):
-			outline.append(rock + Vector2.from_angle(angle + vertex * TAU / 6) * radius * (0.76 + ((vertex + index) % 4) * 0.12))
-		draw_colored_polygon(outline, Color("293c4b").lerp(Color("886d59"), (index % 5) * 0.18))
-		outline.append(outline[0])
-		draw_polyline(outline, Color("677387"), 1, true)
-	if in_frame(screen(system.field)):
-		ink(screen(system.field) + Vector2(-54, -79), "矿带  /  %s" % system.ore, GOLD, 13)
+	var belts: Array[Dictionary] = [{
+		"name": "矿带",
+		"pos": Vector2(system.field),
+		"angle": float(system.get("belt_angle", 0.0)),
+		"width": float(system.get("belt_width", 0.7)),
+		"rocks": int(system.get("rock_count", 17)),
+		"primary": true,
+	}]
+	for sub: Dictionary in system.get("sub_fields", []):
+		belts.append({
+			"name": str(sub.get("name", "外环矿带")),
+			"pos": Vector2(sub.pos),
+			"angle": float(sub.get("angle", 0.0)),
+			"width": float(sub.get("width", 0.7)),
+			"rocks": int(sub.get("rocks", 24)),
+			"primary": false,
+		})
+	var threshold := maxi(1, int(world.Crises.rules.mining.threshold))
+	var heat_ratio := clampf(float(system.get("mining_heat", 0)) / float(threshold), 0.0, 1.5)
+	var heat_pct := roundi(heat_ratio * 100.0)
+	var ring_col := Color("59c4d6", 0.35) if heat_ratio < 0.5 else (Color("e8a848", 0.50) if heat_ratio < 0.75 else Color("ef5a4a", 0.55 + 0.25 * sin(Time.get_ticks_msec() * 0.008)))
+	for belt: Dictionary in belts:
+		var belt_pos: Vector2 = belt.pos
+		var belt_angle: float = belt.angle
+		var belt_width: float = belt.width
+		var r_count: int = belt.rocks
+		for index in range(r_count):
+			var angle: float = index * 2.399 + belt_angle
+			var offset := (Vector2.from_angle(angle) * (18.0 + index * 4.4)) * Vector2(1, belt_width)
+			var rock_pos: Vector2 = belt_pos + offset.rotated(belt_angle)
+			var rock := screen(rock_pos)
+			var radius := (3 + index % 8) * zoom
+			if radius < 0.8 or not Rect2(Vector2.ZERO, size).grow(radius + 1).has_point(rock):
+				continue
+			var outline := PackedVector2Array()
+			for vertex in range(6):
+				outline.append(rock + Vector2.from_angle(angle + vertex * TAU / 6) * radius * (0.76 + ((vertex + index) % 4) * 0.12))
+			draw_colored_polygon(outline, Color("293c4b").lerp(Color("886d59"), (index % 5) * 0.18))
+			outline.append(outline[0])
+			draw_polyline(outline, Color("677387"), 1, true)
+		var belt_scr := screen(belt_pos)
+		var near_belt := not vessel.is_empty() and Vector2(vessel.pos).distance_to(belt_pos) < 300.0
+		if near_belt or (game.flight.mining_active and not vessel.is_empty() and Vector2(vessel.pos).distance_to(belt_pos) < 150.0):
+			draw_arc(belt_scr, 110.0 * zoom, 0.0, TAU, 48, ring_col, 1.5, true)
+		if in_frame(belt_scr):
+			var title_txt := "%s  /  %s" % [belt.name, system.ore]
+			if heat_pct > 0 and (near_belt or belt.primary):
+				title_txt += "  ·  热度 %d%%" % heat_pct
+			ink(belt_scr + Vector2(-54, -79), title_txt, ring_col if heat_pct >= 75 else GOLD, 13)
 	if system.has("outlaw_base"):
 		draw_outlaw_base(world,system.outlaw_base,vessel)
 	for port_id in system.ports:
@@ -621,8 +654,22 @@ func local_map(world, vessel: Dictionary, system_index: int) -> void:
 				tag(pos + Vector2(-34,-radius-20), "集火目标", GOLD)
 	if not in_frame(screen(system.field)):
 		edge(screen(system.field), "矿带", GOLD, vessel, system.field)
-	elif not vessel.is_empty() and vessel.pos.distance_to(system.field) < 95.0 and not vessel.locked:
-		tag(screen(system.field) + Vector2(-31,61), "[G] 采掘", GOLD)
+	if not vessel.is_empty() and not vessel.locked:
+		var active_belt: Dictionary = game.flight.nearest_belt(system, vessel.pos)
+		var ab_pos: Vector2 = active_belt.pos
+		if in_frame(screen(ab_pos)) and Vector2(vessel.pos).distance_to(ab_pos) < 110.0:
+			var mine_label := "[G] 停止采矿" if game.flight.mining_active else "[G] 采掘"
+			tag(screen(ab_pos) + Vector2(-34, 61), mine_label, Color("7ef0ff") if game.flight.mining_active else GOLD)
+	for beam: Dictionary in game.flight.mining_beams:
+		var a := screen(beam.from)
+		var b := screen(beam.to)
+		var pulse := 0.75 + 0.25 * sin(Time.get_ticks_msec() * 0.025)
+		draw_line(a, b, Color(0.28, 0.85, 1.0, 0.35 * pulse), maxf(2.0, 4.5 * zoom), true)
+		draw_line(a, b, Color(0.82, 0.98, 1.0, 0.90 * pulse), maxf(1.0, 1.6 * zoom), true)
+		draw_circle(b, maxf(2.0, 4.0 * zoom * pulse), Color(1.0, 0.88, 0.45, 0.85))
+	for sp: Dictionary in game.flight.mining_sparks:
+		var sp_alpha := clampf(float(sp.life) / maxf(0.01, float(sp.max_life)), 0.0, 1.0)
+		draw_circle(screen(sp.pos), maxf(1.2, 2.2 * zoom), Color(1.0, 0.78, 0.35, sp_alpha))
 	station_wing_labels()
 	for bolt in world.projectiles:
 		if bolt.system != system_index:

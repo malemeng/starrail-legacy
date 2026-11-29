@@ -261,9 +261,39 @@ static func scheme(world, target_id: int, kind: String) -> bool:
 	world.campaign.schemes[actor.id] = {"kind": kind, "target": target_id, "stage": 0, "progress": 0, "funded": 0}
 	return true
 
+static func corporate_scheme(world, target_firm_id: int, kind: String, sponsor_firm_id: int = 0) -> bool:
+	var actor: Dictionary = world.active()
+	var tgt_firm: Dictionary = world.firms.get(target_firm_id, {})
+	if tgt_firm.is_empty() or kind not in ["short_rumor", "trade_espionage", "turn_exec"]:
+		return false
+	var target_id: int = int(tgt_firm.get("director", 0))
+	var other: Dictionary = world.people.get(target_id, {})
+	if other.is_empty() or not other.alive or other.id == actor.id or world.oversees(target_id) or world.campaign.schemes.has(actor.id):
+		return false
+	if sponsor_firm_id != 0:
+		if sponsor_firm_id == target_firm_id or not world.firms.has(sponsor_firm_id):
+			return false
+		if not world.oversees(int(world.firms[sponsor_firm_id].get("director", 0))):
+			return false
+	trait_stress(world, actor, "scheme_secret")
+	world.campaign.schemes[actor.id] = {"kind": kind, "target": target_id, "target_firm": target_firm_id, "sponsor_firm": sponsor_firm_id, "stage": 0, "progress": 0, "funded": 0}
+	return true
+
 static func fund_scheme(world) -> bool:
 	var op: Dictionary = world.campaign.schemes.get(world.player, {})
-	if op.is_empty() or op.funded >= 3 or world.active().wallet < 25:
+	if op.is_empty() or op.funded >= 3:
+		return false
+	var sponsor_id: int = int(op.get("sponsor_firm", 0))
+	if sponsor_id != 0:
+		var sfirm: Dictionary = world.firms.get(sponsor_id, {})
+		if sfirm.is_empty() or not world.oversees(int(sfirm.get("director", 0))):
+			return false
+		if int(sfirm.get("treasury", 0)) >= 25:
+			sfirm.treasury = int(sfirm.treasury) - 25
+			op.funded += 1
+			world.Finances.record(world, int(sfirm.director), {"id": -sponsor_id, "name": sfirm.name, "ledger_type": "company"}, "商战密谋经费", -25)
+			return true
+	if world.active().wallet < 25:
 		return false
 	world.credit(world.player, -25)
 	op.funded += 1
@@ -275,10 +305,55 @@ static func resolve_scheme(world) -> bool:
 		return false
 	var actor: Dictionary = world.active()
 	var target: Dictionary = world.people.get(op.target, {})
+	var is_corp: bool = op.get("kind", "") in ["short_rumor", "trade_espionage", "turn_exec"]
 	world.campaign.schemes.erase(actor.id)
-	if target.is_empty() or not target.alive:
+	if is_corp:
+		if world.firms.get(int(op.get("target_firm", 0)), {}).is_empty():
+			return false
+	elif target.is_empty() or not target.alive:
 		return false
-	if op.kind == "sway":
+	if op.kind == "short_rumor":
+		var tfirm: Dictionary = world.firms.get(int(op.get("target_firm", 0)), {})
+		if not tfirm.is_empty():
+			tfirm.operating_profit = int(tfirm.get("operating_profit", 0)) - maxi(500, int(tfirm.get("treasury", 0)) / 10)
+			tfirm["satisfaction"] = maxi(0, int(tfirm.get("satisfaction", 75)) - 15)
+			world.event("谣言四起，%s 的市场估值与股东信心受挫。" % tfirm.name)
+	elif op.kind == "trade_espionage":
+		var tfirm: Dictionary = world.firms.get(int(op.get("target_firm", 0)), {})
+		var hook_target: Dictionary = target if (not target.is_empty() and bool(target.get("alive", false))) else world.people.get(int(tfirm.get("director", 0)), {})
+		if not hook_target.is_empty() and bool(hook_target.get("alive", false)) and int(hook_target.id) != actor.id:
+			actor.hooks[hook_target.id] = {"kind": "trade_secret", "strength": 2, "expires": world.day + 720}
+		var sfirm_id: int = int(op.get("sponsor_firm", 0))
+		if not tfirm.is_empty() and sfirm_id != 0 and world.firms.has(sfirm_id) and world.oversees(int(world.firms[sfirm_id].get("director", 0))):
+			world.CompanyWars.grant_firm_pretext(world, sfirm_id, int(op.target_firm), "trade_espionage")
+		var hook_name: String = str(hook_target.get("name", tfirm.get("name", "目标")))
+		world.event("商业窃密成功，%s 掌握了 %s 的把柄与对手违规证据。" % [actor.name, hook_name])
+	elif op.kind == "turn_exec":
+		var tfirm: Dictionary = world.firms.get(int(op.get("target_firm", 0)), {})
+		var sfirm_id: int = int(op.get("sponsor_firm", 0))
+		var turned := false
+		if not tfirm.is_empty():
+			world.Executives.ensure_firm(tfirm)
+			var sfirm: Dictionary = world.firms.get(sfirm_id, {})
+			var can_recruit: bool = not sfirm.is_empty() and world.oversees(int(sfirm.get("director", 0)))
+			if can_recruit:
+				world.Executives.ensure_firm(sfirm)
+			var tdir: int = int(tfirm.get("director", 0))
+			for role: String in tfirm.executives.keys():
+				var eid: int = int(tfirm.executives[role])
+				var ep: Dictionary = world.people.get(eid, {})
+				if eid == 0 or ep.is_empty() or not bool(ep.get("alive", false)) or eid == tdir or world.oversees(eid):
+					continue
+				if tdir != 0:
+					var opinions: Dictionary = ep.get_or_add("opinions", {})
+					opinions[tdir] = maxi(-100, int(opinions.get(tdir, 0)) - 35)
+				if can_recruit and not sfirm.executives.has(role) and not (eid in sfirm.executives.values()):
+					tfirm.executives.erase(role)
+					sfirm.executives[role] = eid
+					turned = true
+					break
+		world.event("%s 成功策反了 %s 的核心高管。" % [actor.name, tfirm.get("name", "目标公司")] if turned else "%s 动摇了对方高管团队的忠诚度。" % actor.name)
+	elif op.kind == "sway":
 		target.opinions[actor.id] = mini(100, target.opinions.get(actor.id, 0) + 18 + actor.stats.diplomacy)
 		if target.opinions[actor.id] >= 65 and not actor.get("relations", {}).has(target.id):
 			set_relation(actor, target.id, "friend")
@@ -330,11 +405,26 @@ static func advance(world) -> void:
 	for owner in state.schemes.keys():
 		var op: Dictionary = state.schemes[owner]
 		var actor: Dictionary = world.people.get(owner, {})
-		if not actor.get("alive", false) or not world.people.get(op.target, {}).get("alive", false):
+		if not actor.get("alive", false):
+			state.schemes.erase(owner)
+			continue
+		var is_corp: bool = op.get("kind", "") in ["short_rumor", "trade_espionage", "turn_exec"]
+		if is_corp:
+			var tfirm: Dictionary = world.firms.get(int(op.get("target_firm", 0)), {})
+			if tfirm.is_empty():
+				state.schemes.erase(owner)
+				continue
+			if not world.people.get(op.target, {}).get("alive", false) and world.people.get(int(tfirm.get("director", 0)), {}).get("alive", false):
+				op["target"] = int(tfirm.director)
+		elif not world.people.get(op.target, {}).get("alive", false):
 			state.schemes.erase(owner)
 			continue
 		if op.stage < 3:
-			op.progress += 10 + actor.stats.intrigue + op.funded * 8
+			var counsel_bonus: int = 0
+			var sponsor_id: int = int(op.get("sponsor_firm", 0))
+			if sponsor_id != 0 and world.firms.has(sponsor_id):
+				counsel_bonus = int(world.Executives.bonuses(world, sponsor_id).diplomacy_bonus_pct) / 5
+			op.progress += 10 + actor.stats.intrigue + op.funded * 8 + counsel_bonus
 			while op.progress >= 30 and op.stage < 3:
 				op.stage += 1
 				op.progress -= 30

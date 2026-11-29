@@ -635,8 +635,8 @@ static func complete(world, d: Dictionary) -> void:
 					if d.kind == "station" and not d.black:
 						var port: Dictionary = world.ports[d.party]
 						world.Finances.record(world,port.owner,port,"",item.base if receiving else -item.base,true)
-						if receiving and port.firm != 0:
-							world.firms[port.firm].revenue += int(item.base)
+						if receiving and int(port.get("firm", 0)) > 0 and world.firms.has(int(port.firm)):
+							world.firms[int(port.firm)].revenue += int(item.base)
 					if d.black:
 						var actor: Dictionary = world.people[d.client]
 						actor.suspicion = mini(100,int(actor.get("suspicion",0))+int(item.quantity)*(3 if item.id==Industry.Ware.LUXURY else 1))

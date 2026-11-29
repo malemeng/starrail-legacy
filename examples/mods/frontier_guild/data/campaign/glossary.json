@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../../schemas/domains/campaign_glossary.schema.json",
+  "frontier_guild.charter": {
+    "title": "商盟过境特许",
+    "body": "边疆商盟签发的贸易通航凭证，可降低部分自由港的停靠规费。",
+    "links": ["op", "reservation"]
+  }
+}

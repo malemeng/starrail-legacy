@@ -1,0 +1,25 @@
+{
+  "$schema": "../../../../schemas/domains/events_responses.schema.json",
+  "frontier_guild.arbitrate": {
+    "effects": {
+      "credits": 15,
+      "opinion": 4
+    },
+    "stress_modifiers": [
+      {
+        "condition": {
+          "personality_gte": {
+            "honor": 1
+          }
+        },
+        "amount": -4
+      }
+    ]
+  },
+  "aid": {
+    "op": "patch",
+    "set": {
+      "effects.opinion": 6
+    }
+  }
+}

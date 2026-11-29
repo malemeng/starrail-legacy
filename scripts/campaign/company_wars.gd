@@ -29,6 +29,9 @@ static func ensure_state(world) -> void:
 static func _key(firm_id: int, target_flag: int) -> String:
 	return "%d:%d" % [firm_id, target_flag]
 
+static func _firm_key(a: int, b: int) -> String:
+	return "firm:%d:%d" % [mini(a, b), maxi(a, b)]
+
 ## Return true if firm_id is a pure commercial corporation (not a sovereign faction's holding firm).
 static func is_pure_company(world, firm_id: int) -> bool:
 	var firm: Dictionary = world.firms.get(firm_id, {})
@@ -56,7 +59,7 @@ static func active_wars_for_firm(world, firm_id: int) -> Array:
 	ensure_state(world)
 	var list: Array = []
 	for war in world.campaign.company_wars.values():
-		if int(war.get("firm_id", 0)) == firm_id or (war.get("opponent_kind","") == "company" and war.opponent == firm_id):
+		if int(war.get("firm_id", 0)) == firm_id or (str(war.get("opponent_kind", "")) == "company" and int(war.get("opponent", 0)) == firm_id):
 			list.append(war)
 	return list
 
@@ -81,14 +84,21 @@ static func asset_incident(world, firm_id: int, ship: Dictionary, actor: Diction
 	world.campaign.company_truces.erase(key)
 	var war := {"firm_id":firm_id,"opponent_kind":kind,"opponent":other,"started":world.day,"last_action":world.day,"seized":[]}
 	world.campaign.company_wars[key] = war
-	world.event("【企业资产战争】%s 的空间站遭到 %s 攻击，双方进入交战状态。" % [world.firms[firm_id].name,opponent_name(world,war)])
+	world.event("【企业资产战争】%s 的空间站遭到 %s 攻击，双方进入交战状态。" % [str(world.firms.get(firm_id, {}).get("name", "公司")),opponent_name(world,war)])
 	return key
 
-static func opponent_name(world, war: Dictionary) -> String:
-	match war.opponent_kind:
-		"company": return world.firms.get(war.opponent,{}).get("name","已解散企业")
-		"person": return world.name_of(war.opponent)
-	return world.flag_name(war.opponent)
+static func opponent_name(world, war: Dictionary, perspective_firm_id: int = 0) -> String:
+	if not war.has("opponent_kind"):
+		return world.flag_name(int(war.get("target_flag", -1)))
+	match str(war.get("opponent_kind", "")):
+		"company":
+			var opp := int(war.get("opponent", 0))
+			var fid := int(war.get("firm_id", 0))
+			var other := fid if (perspective_firm_id != 0 and opp == perspective_firm_id) else opp
+			return str(world.firms.get(other, {}).get("name", "已解散企业"))
+		"person":
+			return world.name_of(int(war.get("opponent", 0)))
+	return world.flag_name(int(war.get("opponent", -1)))
 
 static func can_end_asset_war(world, war: Dictionary) -> bool:
 	if world.oversees(world.firms.get(war.firm_id,{}).get("director",0)):
@@ -107,7 +117,7 @@ static func end_asset_war(world, key: String) -> bool:
 			world.StationAssault.clear(world,site)
 	world.campaign.company_wars.erase(key)
 	world.campaign.company_truces[key] = world.day + TRUCE_DAYS
-	world.event("【企业停战】%s 与 %s 结束资产战争。" % [world.firms[war.firm_id].name,opponent_name(world,war)])
+	world.event("【企业停战】%s 与 %s 结束资产战争。" % [str(world.firms.get(int(war.get("firm_id", 0)), {}).get("name", "公司")),opponent_name(world,war)])
 	return true
 
 static func company_of(world, unit: Dictionary) -> int:
@@ -233,7 +243,8 @@ static func declare_war(world, firm_id: int, target_flag: int) -> Dictionary:
 
 ## Player and agent commands share the same signing authority and peace terms.
 static func director_action(world, action: String, firm_id: int, target_flag: int, kind: String = "tariff_dispute") -> Dictionary:
-	if world.firms.get(firm_id,{}).get("director",-1) != world.player:
+	var company: Dictionary = world.firms.get(firm_id, {})
+	if company.is_empty() or not world.oversees(int(company.get("director", 0))):
 		return {"ok":false,"reason":"只有现任董事长可以代表公司办理私掠外交。"}
 	match action:
 		"start_pretext":
@@ -287,6 +298,171 @@ static func sign_peace(world, firm_id: int, target_flag: int, winner: String = "
 		firm.get("name", "公司"), world.flag_name(target_flag), outcome, TRUCE_DAYS
 	])
 	return {"ok": true, "reparations": rep, "war": war}
+
+static func grant_firm_pretext(world, firm_id: int, target_firm_id: int, kind: String = "trade_espionage", duration: int = 180) -> Dictionary:
+	ensure_state(world)
+	if not world.firms.has(firm_id) or not world.firms.has(target_firm_id) or firm_id == target_firm_id:
+		return {"ok": false, "reason": "无效的商业借口目标。"}
+	var k := "firm:%d:%d" % [firm_id, target_firm_id]
+	var entry := {"firm_id": firm_id, "target_firm_id": target_firm_id, "kind": kind, "label": "商业纠纷", "ready": true, "ready_day": int(world.day), "expires_day": int(world.day) + maxi(30, duration)}
+	world.campaign.casus_belli[k] = entry
+	return {"ok": true, "pretext": entry, "reason": "已取得对 %s 的商业宣战借口。" % world.firms[target_firm_id].name}
+
+static func declare_firm_war(world, firm_id: int, target_firm_id: int, actor_id: int = -1) -> Dictionary:
+	ensure_state(world)
+	var firm: Dictionary = world.firms.get(firm_id, {})
+	var target: Dictionary = world.firms.get(target_firm_id, {})
+	if firm.is_empty() or target.is_empty() or firm_id == target_firm_id:
+		return {"ok": false, "code": "invalid_target", "reason": "无效的企业宣战目标。"}
+	if not is_pure_company(world, firm_id):
+		return {"ok": false, "code": "not_pure_company", "reason": "仅纯商业公司可发起商业战争。"}
+	var f_dir: int = int(firm.get("director", 0))
+	var authorized: bool = world.oversees(f_dir, actor_id) if actor_id > 0 else world.oversees(f_dir)
+	if not authorized:
+		return {"ok": false, "code": "unauthorized", "reason": "仅本公司董事长可代表企业发起商业战争。"}
+	var sym_key := _firm_key(firm_id, target_firm_id)
+	var dir_key := "firm:%d:%d" % [firm_id, target_firm_id]
+	var rev_key := "firm:%d:%d" % [target_firm_id, firm_id]
+	for k in [sym_key, dir_key, rev_key]:
+		if world.campaign.company_wars.has(k):
+			return {"ok": false, "code": "already_at_war", "reason": "双方已在商业交战中。"}
+	for k in [sym_key, dir_key, rev_key]:
+		if int(world.campaign.company_truces.get(k, 0)) > int(world.day):
+			return {"ok": false, "code": "in_truce", "reason": "双方尚在商业停战休战期内。"}
+	var pretext: Dictionary = world.campaign.casus_belli.get(dir_key, {})
+	var has_pretext: bool = bool(pretext.get("ready", false)) and int(pretext.get("expires_day", pretext.get("expires", 0))) >= int(world.day)
+	var fee: int = CHARTER_FEE if has_pretext else CHARTER_FEE * 2
+	var bonuses: Dictionary = world.Executives.bonuses(world, firm_id)
+	fee = maxi(200, fee * (100 - int(bonuses.cost_reduction_pct)) / 100)
+	if int(firm.get("treasury", 0)) < fee:
+		return {"ok": false, "code": "insufficient_funds", "reason": "公司金库不足以支付 ¢%d 商业战特许费。" % fee}
+	firm.treasury = int(firm.treasury) - fee
+	if world.controls_person(f_dir):
+		world.Finances.record(world, f_dir, {"id": -firm_id, "name": firm.name, "ledger_type": "company"}, "商业战争特许费", -fee)
+	world.campaign.casus_belli.erase(dir_key)
+	var war := {
+		"firm_id": firm_id,
+		"target_flag": -1,
+		"opponent_kind": "company",
+		"opponent": target_firm_id,
+		"started": int(world.day),
+		"last_action": int(world.day),
+		"intensity": 1,
+		"commercial_war": true,
+		"firm_score": 0.0,
+		"target_score": 0.0,
+		"seized": [],
+	}
+	world.campaign.company_wars[sym_key] = war
+	world.event("【商业战争】%s 正式向 %s 发起商业战争！" % [firm.name, target.name])
+	return {"ok": true, "code": "", "war": war, "reason": "已向 %s 宣战。" % target.name}
+
+static func _finalize_firm_war(world, active_key: String, sym_key: String, firm_id: int, target_firm_id: int, winner: String, cede_station_id: int, rep_allowed: bool) -> Dictionary:
+	for site: Dictionary in world.ports.values():
+		if site.get("assault", {}).get("company_war", "") == active_key:
+			world.StationAssault.clear(world, site)
+	world.campaign.company_wars.erase(active_key)
+	world.campaign.company_truces[sym_key] = int(world.day) + TRUCE_DAYS
+	if winner == "white":
+		var f_name: String = str(world.firms.get(firm_id, {}).get("name", "公司"))
+		var t_name: String = str(world.firms.get(target_firm_id, {}).get("name", "公司"))
+		world.event("【商业和约】%s 与 %s 签署白和平停战协议（休战 %d 日）。" % [f_name, t_name, TRUCE_DAYS])
+		return {"ok": true, "code": "", "reparations": 0, "reason": "双方签署白和平停战协议，休战 %d 日。" % TRUCE_DAYS}
+	var winner_id: int = firm_id if winner == "firm" else target_firm_id
+	var loser_id: int = target_firm_id if winner == "firm" else firm_id
+	var w_firm: Dictionary = world.firms.get(winner_id, {})
+	var l_firm: Dictionary = world.firms.get(loser_id, {})
+	var rep := 0
+	if rep_allowed and not w_firm.is_empty() and not l_firm.is_empty():
+		var l_cash: int = int(l_firm.get("treasury", 0))
+		rep = clampi(l_cash * 15 / 100, 0, mini(l_cash, 10000))
+		if rep > 0:
+			l_firm.treasury = l_cash - rep
+			w_firm.treasury = int(w_firm.get("treasury", 0)) + rep
+			var l_dir: int = int(l_firm.get("director", 0))
+			var w_dir: int = int(w_firm.get("director", 0))
+			if world.controls_person(l_dir):
+				world.Finances.record(world, l_dir, {"id": -loser_id, "name": l_firm.name, "ledger_type": "company"}, "商业战争赔款", -rep)
+			if world.controls_person(w_dir):
+				world.Finances.record(world, w_dir, {"id": -winner_id, "name": w_firm.name, "ledger_type": "company"}, "商业战争赔款", rep)
+	if cede_station_id != 0 and world.ports.has(cede_station_id) and int(world.ports[cede_station_id].get("firm", 0)) == loser_id and not w_firm.is_empty():
+		var site: Dictionary = world.ports[cede_station_id]
+		var deal: Dictionary = world.campaign.get("diplomatic_deal", {})
+		for item in deal.get("give", []) + deal.get("want", []):
+			if item.kind == "station_share" and int(item.id) == cede_station_id:
+				world.DiplomaticTrade.unlock(world, deal)
+				break
+		for order: Dictionary in world.campaign.get("equity_orders", {}).get("orders", {}).values().duplicate():
+			if order.get("scope", "") == "station" and int(order.get("asset", 0)) == cede_station_id:
+				world.EquityOrders.close(world, order)
+		for listing: Dictionary in world.campaign.get("share_listings", {}).values():
+			if listing.get("scope", "") == "station" and int(listing.get("asset", 0)) == cede_station_id and listing.get("status", "") == "open":
+				listing.status = "void"
+		site.erase("primary_offer")
+		var table: Dictionary = world.StationEquity.cap_table(world, site)
+		if int(table.get("company", 0)) == loser_id and int(table.get("company_units", 0)) > 0:
+			table["company"] = winner_id
+		if site.has("equity") or int(table.get("company_units", 0)) > 0:
+			site["equity"] = table
+		world.StationEquity.set_operator(world, site, winner_id)
+	world.event("【商业和约】%s 与 %s 结束商业战争（赔款 ¢%d）。" % [w_firm.get("name", "公司"), l_firm.get("name", "公司"), rep])
+	return {"ok": true, "code": "", "reparations": rep, "ceded_station": cede_station_id, "reason": "商业战争已和谈结束（赔款 ¢%d）。" % rep}
+
+static func settle_firm_war(world, firm_id: int, target_firm_id: int, winner: String = "firm", cede_station_id: int = 0, actor_id: int = -1) -> Dictionary:
+	ensure_state(world)
+	var sym_key := _firm_key(firm_id, target_firm_id)
+	var dir_key := "firm:%d:%d" % [firm_id, target_firm_id]
+	var rev_key := "firm:%d:%d" % [target_firm_id, firm_id]
+	var active_key := ""
+	for k in [sym_key, dir_key, rev_key]:
+		if world.campaign.company_wars.has(k):
+			active_key = k
+			break
+	if active_key.is_empty():
+		return {"ok": false, "code": "not_at_war", "reason": "双方未处于商业交战状态。"}
+	if winner not in ["firm", "target", "white"]:
+		return {"ok": false, "code": "invalid_winner", "reason": "无效的停战归属方。"}
+	var f_dir: int = int(world.firms.get(firm_id, {}).get("director", 0))
+	var t_dir: int = int(world.firms.get(target_firm_id, {}).get("director", 0))
+	var auth_f: bool = world.oversees(f_dir, actor_id) if actor_id > 0 else world.oversees(f_dir)
+	var auth_t: bool = world.oversees(t_dir, actor_id) if actor_id > 0 else world.oversees(t_dir)
+	if not auth_f and not auth_t:
+		return {"ok": false, "code": "unauthorized", "reason": "仅交战双方的现任董事长可签署商业和约。"}
+	var war: Dictionary = world.campaign.company_wars[active_key]
+	var war_fid: int = int(war.get("firm_id", firm_id))
+	var score_f: float = float(war.get("firm_score", 0.0)) if war_fid == firm_id else float(war.get("target_score", 0.0))
+	var score_t: float = float(war.get("target_score", 0.0)) if war_fid == firm_id else float(war.get("firm_score", 0.0))
+	var mutual: bool = auth_f and auth_t
+	if winner == "white":
+		if not mutual:
+			var actor_score: float = score_f if auth_f else score_t
+			var enemy_score: float = score_t if auth_f else score_f
+			if enemy_score >= actor_score + 4.0:
+				return {"ok": false, "code": "insufficient_war_score", "reason": "敌方战果已领先至少 4 分，尚无法单方面签署白和平。"}
+		return _finalize_firm_war(world, active_key, sym_key, firm_id, target_firm_id, "white", 0, false)
+	var winner_score: float = score_f if winner == "firm" else score_t
+	var loser_score: float = score_t if winner == "firm" else score_f
+	if not mutual:
+		var claiming_self_victory: bool = (winner == "firm" and auth_f) or (winner == "target" and auth_t)
+		if claiming_self_victory and winner_score < loser_score + 4.0:
+			return {"ok": false, "code": "insufficient_war_score", "reason": "战果积分不足（需领先至少 4 分），尚不足以单方面宣告胜局索赔。"}
+	var loser_id: int = target_firm_id if winner == "firm" else firm_id
+	if cede_station_id != 0:
+		var site: Dictionary = world.ports.get(cede_station_id, {})
+		if site.is_empty() or int(site.get("firm", 0)) != loser_id or int(site.get("build", 0)) != 0 or bool(site.get("landing_only", false)):
+			return {"ok": false, "code": "invalid_station", "reason": "所选空间站不属于战败方或尚未完工。"}
+		var is_capital: bool = int(site.get("flag", world.NEUTRAL)) != world.NEUTRAL
+		if not is_capital:
+			for group: Dictionary in world.factions.values():
+				if int(group.get("capital", 0)) == cede_station_id:
+					is_capital = true
+					break
+		if is_capital:
+			return {"ok": false, "code": "protected_capital", "reason": "主权港口或势力首都受条约保护，不可在商业战中割让。"}
+		if not mutual and winner_score < loser_score + 10.0:
+			return {"ok": false, "code": "insufficient_war_score", "reason": "战果积分不足（需领先至少 10 分），尚不足以要求割让空间站。"}
+	var rep_allowed: bool = mutual or winner_score >= loser_score + 4.0
+	return _finalize_firm_war(world, active_key, sym_key, firm_id, target_firm_id, winner, cede_station_id, rep_allowed)
 
 ## Check whether two combatant/ship dictionaries are hostile due to a company privateer war.
 static func ships_hostile(world, source: Dictionary, target: Dictionary) -> bool:
@@ -352,6 +528,14 @@ static func _advance_pretexts(world) -> void:
 	for k in world.campaign.casus_belli:
 		var cb: Dictionary = world.campaign.casus_belli[k]
 		var fid := int(cb.get("firm_id", 0))
+		if cb.has("target_firm_id") or String(k).begins_with("firm:"):
+			var tfid := int(cb.get("target_firm_id", 0))
+			if not world.firms.has(fid) or not world.firms.has(tfid) or fid == tfid:
+				expired.append(k)
+				continue
+			if int(world.day) > int(cb.get("expires_day", cb.get("expires", 0))):
+				expired.append(k)
+			continue
 		var tflag := int(cb.get("target_flag", -1))
 		if not is_pure_company(world, fid) or not world.factions.get(tflag, {}).get("alive", false):
 			expired.append(k)
@@ -370,11 +554,54 @@ static func _advance_pretexts(world) -> void:
 	for k in expired:
 		world.campaign.casus_belli.erase(k)
 
+static func _commercial_side_power(world, firm_id: int) -> float:
+	var power := 1.0
+	var fleet_mult := 1.0 + float(world.Executives.bonuses(world, firm_id).get("fleet_power_pct", 0.0)) / 100.0
+	for vessel: Dictionary in world.ships.values():
+		if int(vessel.get("firm", 0)) == firm_id and float(vessel.get("hp", 0.0)) > 0.0 and not bool(vessel.get("disabled", false)):
+			power += float(Hulls.MODELS[vessel.kind].power) * 0.25 * fleet_mult
+	for site: Dictionary in world.ports.values():
+		if int(site.get("firm", 0)) == firm_id and int(site.get("build", 0)) == 0:
+			power += 1.5 if str(site.get("company_policy", "balanced")) == "fortress" else 1.0
+	return power
+
+static func _advance_commercial_war(world, k: String, war: Dictionary) -> Array:
+	var fid := int(war.get("firm_id", 0))
+	var tid := int(war.get("opponent", 0))
+	if not world.firms.has(fid) or not world.firms.has(tid):
+		return [k, fid, tid, "white"]
+	var f_pow := _commercial_side_power(world, fid)
+	var t_pow := _commercial_side_power(world, tid)
+	var ratio := f_pow / maxf(1.0, f_pow + t_pow)
+	var roll := float(world.rng.randf())
+	var f_gain := 1.5 + ratio * 2.0 + (0.5 if roll < ratio else 0.0)
+	var t_gain := 1.5 + (1.0 - ratio) * 2.0 + (0.5 if roll >= ratio else 0.0)
+	war["firm_score"] = float(war.get("firm_score", 0.0)) + f_gain
+	war["target_score"] = float(war.get("target_score", 0.0)) + t_gain
+	war["last_action"] = int(world.day)
+	war["intensity"] = clampi(1 + int((float(war.firm_score) + float(war.target_score)) / 6.0), 1, 5)
+	var age_days := int(world.day) - int(war.get("started", world.day))
+	var f_sc := float(war.firm_score)
+	var t_sc := float(war.target_score)
+	if age_days >= 120:
+		return [k, fid, tid, "white"]
+	if age_days >= 30 and f_sc >= 25.0 and f_sc >= t_sc + 10.0:
+		return [k, fid, tid, "firm"]
+	if age_days >= 30 and t_sc >= 25.0 and t_sc >= f_sc + 10.0:
+		return [k, fid, tid, "target"]
+	return []
+
 static func _advance_wars(world) -> void:
 	var to_close: Array[Array] = []
+	var to_close_firm: Array[Array] = []
 	var acted := {}
 	for k in world.campaign.company_wars.keys():
 		var war: Dictionary = world.campaign.company_wars[k]
+		if bool(war.get("commercial_war", false)):
+			var close_info := _advance_commercial_war(world, k, war)
+			if not close_info.is_empty():
+				to_close_firm.append(close_info)
+			continue
 		if war.has("opponent_kind"):
 			if world.day - int(war.last_action) >= TRUCE_DAYS:
 				end_asset_war(world,k)
@@ -472,6 +699,12 @@ static func _advance_wars(world) -> void:
 			to_close.append([fid, tflag, "white"])
 	for item in to_close:
 		sign_peace(world, int(item[0]), int(item[1]), String(item[2]))
+	for item in to_close_firm:
+		var a_key := String(item[0])
+		var fid := int(item[1])
+		var tid := int(item[2])
+		var win := String(item[3])
+		_finalize_firm_war(world, a_key, _firm_key(fid, tid), fid, tid, win, 0, win != "white")
 
 static func _npc_company_ai(world) -> void:
 	for fid_raw in world.firms.keys():
@@ -479,7 +712,7 @@ static func _npc_company_ai(world) -> void:
 		if not is_pure_company(world, fid):
 			continue
 		var firm: Dictionary = world.firms[fid]
-		if int(firm.get("director", 0)) == int(world.player):
+		if world.controls_person(int(firm.get("director", 0))):
 			continue
 		if int(firm.get("treasury", 0)) < NPC_MIN_TREASURY:
 			continue
@@ -495,7 +728,7 @@ static func _npc_company_ai(world) -> void:
 		var host_flag := int(hq.get("flag", world.NEUTRAL))
 		for k in world.campaign.casus_belli.keys():
 			var cb: Dictionary = world.campaign.casus_belli[k]
-			if int(cb.get("firm_id", 0)) == fid and bool(cb.get("ready", false)):
+			if cb.has("target_flag") and int(cb.get("firm_id", 0)) == fid and bool(cb.get("ready", false)):
 				declare_war(world, fid, int(cb.target_flag))
 				break
 		if not active_wars_for_firm(world, fid).is_empty():

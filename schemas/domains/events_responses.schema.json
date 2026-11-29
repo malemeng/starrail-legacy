@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/events_responses.schema.json",
+  "title": "Starrail Legacy Event Responses (data/events/responses.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" }
+  },
+  "additionalProperties": {
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["effects"],
+        "properties": {
+          "op": { "enum": ["add", "override"] },
+          "$op": { "enum": ["add", "override"] },
+          "effects": { "type": "object" },
+          "stress_modifiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["condition", "amount"],
+              "properties": {
+                "condition": { "type": "object" },
+                "amount": { "type": "number" }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/dict_record_patch" }
+    ]
+  }
+}

@@ -60,7 +60,7 @@ static func overview(world, scope: String, id: int) -> Dictionary:
 			rows.append({"party":-int(table.company),"units":table.company_units})
 			if int(table.company_units)*2>issued-treasury:
 				controller=-int(table.company)
-				signer=world.firms[table.company].director
+				signer=int(world.firms.get(int(table.company),{}).get("director",0))
 		for flag in table.get("factions",{}):
 			var f_units := int(table.factions[flag])
 			if f_units > 0:

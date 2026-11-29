@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/fleet_hulls.schema.json",
+  "title": "Starrail Legacy Fleet Hulls (data/fleet/hulls.json)",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["models"],
+      "properties": {
+        "$schema": { "type": "string" },
+        "models": { "$ref": "#/$defs/hull_ops_array" }
+      },
+      "additionalProperties": false
+    },
+    { "$ref": "#/$defs/hull_ops_array" }
+  ],
+  "$defs": {
+    "hull_ops_array": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/hull_record" },
+          { "$ref": "../common/patch_ops.schema.json#/$defs/array_record_patch" }
+        ]
+      }
+    },
+    "hull_record": {
+      "type": "object",
+      "required": ["id", "name", "size", "hp", "cargo", "fuel", "mounts"],
+      "properties": {
+        "op": { "enum": ["add", "override"] },
+        "$op": { "enum": ["add", "override"] },
+        "id": { "$ref": "../common/patch_ops.schema.json#/$defs/any_id" },
+        "name": { "type": "string", "minLength": 1 },
+        "role": { "type": "string" },
+        "size": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "hp": { "type": "number", "minimum": 1 },
+        "cargo": { "type": "number", "minimum": 0 },
+        "fuel": { "type": "number", "minimum": 0 },
+        "mounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "offset", "facing", "arc", "size", "family"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "offset": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+              "facing": { "type": "number" },
+              "arc": { "type": "number", "minimum": 0, "maximum": 360 },
+              "type": { "type": "string" },
+              "size": { "type": "integer", "minimum": 1, "maximum": 3 },
+              "family": { "type": "string" },
+              "builtin": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

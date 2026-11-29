@@ -132,7 +132,7 @@ static func apply_record_patch(target: Dictionary, patch_spec: Dictionary, path_
 	for key in patch_spec:
 		if key == "op" and patch_spec[key] is String:
 			continue
-		if key not in ["id", "$op", "override", "merge", "set", "append", "remove", "patch_item"]:
+		if key not in ["$schema", "id", "$op", "override", "merge", "set", "append", "remove", "patch_item"]:
 			direct[key] = patch_spec[key]
 	if not direct.is_empty():
 		updated = deep_merge(updated, direct)
@@ -200,6 +200,8 @@ static func apply_dict_ops(base_dict: Dictionary, ops_dict: Dictionary, pack_id:
 
 	for raw_key in ops_dict:
 		var sid := String(raw_key)
+		if sid == "$schema":
+			continue
 		var entry: Variant = ops_dict[raw_key]
 		var path := sid
 		if not valid_id(sid):
@@ -250,6 +252,7 @@ static func apply_document_patch(base_doc: Dictionary, patch_doc: Dictionary, pa
 
 static func _strip_control_keys(entry: Dictionary) -> Dictionary:
 	var clean: Dictionary = entry.duplicate(true)
+	clean.erase("$schema")
 	clean.erase("$op")
 	clean.erase("override")
 	if clean.get("op") is String:

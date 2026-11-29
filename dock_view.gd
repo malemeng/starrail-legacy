@@ -636,6 +636,10 @@ func show_new_hull(flow: Control, station: Dictionary) -> void:
 						last_bought_ship_id = bought
 						refit_ship_id = bought
 					game.hud.result(bought != 0, "已购入 #%d 并配船长直派执行「%s」（含 ¢55 雇佣费）。" % [bought, d_kind], "资金（需舰价+¢55）、库存或权限不足。"), world.active().wallet >= invoice.price + 55)
+	elif not Hulls.model_limit(station, model_id):
+		UIKit.action_button(spec, "购买并登记到本站（泊位不足）", Callable(), "default", false, "本站泊位级别不足，无法停靠该舰级")
+	else:
+		UIKit.action_button(spec, "购买并登记到本站（本港无现货）", Callable(), "default", false, "请在下方陈列或右侧栏选择有现货的船型")
 
 func conversation(flow: Control, station: Dictionary) -> void:
 	var world = game.world
@@ -764,6 +768,10 @@ func sidebar(body: Node, station: Dictionary) -> void:
 			game.button(maint_row, "全队补给修理", func():
 				var count := Economy.supply_fleet(world, station.id)
 				game.hud.result(count > 0, "已为 %d 艘同港自有船补给修理。" % count, "同港自有船均已满状态，或资金/库存不足。"), true, true)
+			UIKit.action_button(body, "出售本站停靠舰船…", func():
+				yard_tab = 2
+				rendered = ""
+				game.refresh(), "ghost", true, "", true)
 			game.hud.hint(body, "泊位上限：%s · 仅显示本站现货与二手船 (D)" % Hulls.CLASS_NAMES[Hulls.station_limit(station)])
 			var stocked_count := 0
 			for index in range(Hulls.MODELS.size()):

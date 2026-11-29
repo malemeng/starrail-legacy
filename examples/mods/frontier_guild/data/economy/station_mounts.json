@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../../schemas/domains/economy_station_mounts.schema.json",
+  "set": {
+    "core": [[40, 20], [-40, 20], [40, -20], [-40, -20]]
+  }
+}

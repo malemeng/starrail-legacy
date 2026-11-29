@@ -198,13 +198,13 @@ static func advance_boarding(world, vessel: Dictionary) -> void:
 		world.DiplomaticTrade.release_for(world,0,enemy.id)
 		enemy.captain = 0
 		Economy.clear_assignments(world,enemy)
-		for key in ["charter", "lease", "station_owner", "firm", "engaged_by", "privateer_firm", "blockade_owner", "crisis_unit", "organization"]:
+		for key in ["charter", "lease", "station_owner", "firm", "company_mode", "engaged_by", "privateer_firm", "blockade_owner", "crisis_unit", "organization"]:
 			enemy.erase(key)
 		for other in world.ships.values():
 			if other.has("engaged_by"):
 				other.engaged_by.erase(enemy.id)
 		enemy.owner = Hulls.operator_id(vessel)
-		if vessel.has("firm"):
+		if int(vessel.get("firm", 0)) > 0:
 			enemy.firm = vessel.firm
 		enemy.flag = vessel.flag
 		enemy.raid = world.NEUTRAL

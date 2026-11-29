@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://starrail-legacy.local/schemas/domains/fleet_weapons.schema.json",
+  "title": "Starrail Legacy Fleet Weapons (data/fleet/weapons.json)",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" }
+  },
+  "additionalProperties": {
+    "oneOf": [
+      { "$ref": "#/$defs/weapon_record" },
+      { "$ref": "../common/patch_ops.schema.json#/$defs/dict_record_patch" }
+    ]
+  },
+  "$defs": {
+    "weapon_record": {
+      "type": "object",
+      "required": ["name", "family", "type", "mount", "op", "damage", "flux", "cool", "speed", "range", "turn_rate"],
+      "properties": {
+        "op": { "type": ["string", "integer"] },
+        "$op": { "enum": ["add", "override"] },
+        "name": { "type": "string", "minLength": 1 },
+        "family": { "enum": ["ballistic", "energy", "missile", "builtin"] },
+        "type": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "mount": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "damage": { "type": "number", "minimum": 0 },
+        "flux": { "type": "number", "minimum": 0 },
+        "cool": { "type": "number", "minimum": 0 },
+        "speed": { "type": "number", "minimum": 0 },
+        "range": { "type": "number", "minimum": 0 },
+        "turn_rate": { "type": "number", "minimum": 0 },
+        "beam": { "type": "boolean" },
+        "emp": { "type": "number", "minimum": 0 },
+        "ammo": { "type": "integer", "minimum": 0 },
+        "ammo_per_sec": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": true
+    }
+  }
+}

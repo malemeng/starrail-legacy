@@ -94,8 +94,22 @@ static func populate(region: Dictionary, seed: String) -> void:
 	if region.get("wild",false):
 		region.ore_cap = reserve
 	region.belt_angle = random.randf_range(0,TAU)
-	region.rock_count = random.randi_range(int(spec.rocks[0]), int(spec.rocks[1]))
-	region.belt_width = random.randf_range(0.18,0.85)
+	region.rock_count = maxi(28, random.randi_range(int(spec.rocks[0]), int(spec.rocks[1])) * 2)
+	region.belt_width = random.randf_range(0.24,0.88)
+	var sub_count := random.randi_range(1, 2)
+	var sub_fields: Array = []
+	var sub_names := ["外环矿带 Ⅰ", "外环矿带 Ⅱ"]
+	for sub_i in range(sub_count):
+		var sub_offset := Vector2.from_angle(random.randf_range(0, TAU)) * random.randf_range(420.0, 760.0)
+		var sub_pos: Vector2 = anchor(region, sub_offset)
+		sub_fields.append({
+			"name": sub_names[sub_i],
+			"pos": sub_pos,
+			"angle": random.randf_range(0, TAU),
+			"width": random.randf_range(0.25, 0.85),
+			"rocks": random.randi_range(24, 42),
+		})
+	region.sub_fields = sub_fields
 	region.planets = []
 	var planet_count := random.randi_range(1,7)
 	var outer_orbit := float(sun_radius)
