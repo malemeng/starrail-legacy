@@ -7,3 +7,13 @@ __pycache__/
 /shutdown.json
 /_check_*.gd
 /_check_*.gd.uid
+/android/build/.gradle/
+/android/build/build/
+/android/build/assets/
+/android/build/libs/
+/android/build/res/
+/android/build/gradle/
+/android/build/gradlew*
+/android/build/assetPackInstallTime/
+/android/build/src/androidTestInstrumented/
+/android/build/src/instrumented/

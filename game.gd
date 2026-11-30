@@ -131,6 +131,13 @@ const MobileModelAgent = preload("res://scripts/services/mobile_model_agent.gd")
 const LLMProviders = preload("res://scripts/services/llm_providers.gd")
 var mobile_runner: MobileModelAgent
 var mobile_background := false
+var mobile_bg_idle := true
+var mobile_bg_service_active := false
+var mobile_bg_live := false
+var mobile_paused_unix := 0.0
+var mobile_paused_speed := 0
+var mobile_paused_day := 0
+var mobile_paused_wallet := 0
 var last_mobile_back_frame := -1
 var last_mobile_back_msec := -1000
 var arena_display_suspended := false
@@ -868,6 +875,8 @@ func run_bridge() -> void:
 		sys_popup.clear()
 		var muted_now: bool = audio != null and audio.muted
 		sys_popup.add_item("开启音效" if muted_now else "静音音效", 1)
+		if mobile_play:
+			sys_popup.add_item("后台持续运行：开" if mobile_bg_idle else "后台持续运行：关", 5)
 		sys_popup.add_separator()
 		sys_popup.add_item("保存进度  (F5)", 2)
 		sys_popup.set_item_disabled(sys_popup.get_item_index(2), cli_agent_mode)
@@ -881,6 +890,10 @@ func run_bridge() -> void:
 			2: save_game(SAVE)
 			3: load_game(SAVE)
 			4: confirm_title()
+			5:
+				mobile_bg_idle = not mobile_bg_idle
+				_sync_mobile_keep_screen_on()
+				say("已开启后台持续推进与 AI 保活。" if mobile_bg_idle else "已关闭后台持续运行。")
 	)
 	top.add_child(system_menu)
 	side_toggle = button(top, "展开面板" if side_collapsed else "收起面板", toggle_side_panel)
@@ -1228,8 +1241,9 @@ func launch_agent_runner(args: PackedStringArray) -> int:
 func start_mobile_runner(bridge, cfg: Dictionary, rivals: String = "") -> MobileModelAgent:
 	var runner := MobileModelAgent.new()
 	arena.add_child(runner)
-	runner.suspended = mobile_background
+	runner.suspended = mobile_background and not mobile_bg_idle
 	runner.start(bridge,cfg,rivals)
+	_sync_mobile_keep_screen_on()
 	return runner
 
 func _mobile_takeover_finished(note: String, runner: MobileModelAgent) -> void:
@@ -1647,6 +1661,7 @@ func set_speed(new_speed: int) -> void:
 		return
 	world.attention = false
 	speed = new_speed
+	_sync_mobile_keep_screen_on()
 	update_header()
 
 func set_waypoint(point: Vector2, label: String = "", tracking: Callable = Callable(), arrived: Callable = Callable()) -> void:
@@ -2204,7 +2219,7 @@ func step_simulation(move: Vector2, shield: bool, fire: bool, aim: Vector2, aimi
 	flight.step(1.0 / 60.0, move, shield, fire, aim, aiming, boost)
 
 func _physics_process(delta: float) -> void:
-	if mobile_background:
+	if mobile_background and not mobile_bg_idle:
 		return
 	if toast_timer > 0.0 and is_instance_valid(toast_panel):
 		toast_timer -= delta
@@ -2217,6 +2232,11 @@ func _physics_process(delta: float) -> void:
 	if agent_bridge != null:
 		agent_bridge.poll(delta)
 	if not playing:
+		return
+	if mobile_background:
+		if agent_bridge == null:
+			step_simulation(Vector2.ZERO, false, false, Vector2.ZERO, false, false)
+		update_bridge(delta)
 		return
 	var cursor := canvas.visible and not tactics.visible and not system_chart and canvas.get_global_rect().has_point(get_global_mouse_position())
 	var point: Vector2 = canvas.location(canvas.get_local_mouse_position()) if cursor else Vector2.ZERO
@@ -2255,12 +2275,18 @@ func update_bridge(delta: float) -> void:
 		refresh()
 	if world.day != last_day:
 		last_day = world.day
-		if tab == "资产":
-			hud.update_operating_cards()
-		if tab == "事务" and campaign_panel.fleet_status_changed():
-			refresh()
+		if mobile_background:
+			_update_mobile_bg_notification()
 		else:
-			update_header()
+			if tab == "资产":
+				hud.update_operating_cards()
+			if tab == "事务" and campaign_panel.fleet_status_changed():
+				refresh()
+			else:
+				update_header()
+	if mobile_background:
+		last_audio_serial = world.combat_serial
+		return
 	if audio != null and world.combat_serial > last_audio_serial:
 		var active_system := current_system()
 		var listener: Vector2 = world.ride().get("pos",Vector2.ZERO)
@@ -2315,23 +2341,168 @@ func _input(event: InputEvent) -> void:
 		return
 	InputController.handle(self,event)
 
+func _bg_plugin() -> Object:
+	if mobile_play and Engine.has_singleton("StarrailBackground"):
+		return Engine.get_singleton("StarrailBackground")
+	return null
+
+func _has_active_bg_work() -> bool:
+	var active_ai: bool = agent_bridge != null or (arena != null and bool(arena.active))
+	return playing and (speed > 0 or active_ai)
+
+func _mobile_bg_status_text() -> String:
+	var parts: Array[String] = []
+	if playing and world != null:
+		parts.append(world.date_label())
+	if agent_bridge != null:
+		parts.append("AI 托管运行中")
+	if arena != null and bool(arena.active):
+		parts.append("竞技场运行中")
+	if speed > 0:
+		parts.append("%dx 推进中" % speed)
+	if parts.is_empty():
+		return "后台运行中"
+	return " · ".join(parts)
+
+func _update_mobile_bg_notification() -> void:
+	if not mobile_bg_service_active:
+		return
+	var plugin := _bg_plugin()
+	if plugin != null:
+		plugin.call("update_status", _mobile_bg_status_text())
+
+func _sync_mobile_keep_screen_on() -> void:
+	if not mobile_play:
+		return
+	var active_work := _has_active_bg_work()
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.screen_set_keep_on(not mobile_background and active_work)
+	var plugin := _bg_plugin()
+	if plugin != null:
+		var want_service: bool = mobile_bg_idle and active_work
+		if want_service != mobile_bg_service_active:
+			mobile_bg_service_active = want_service
+			plugin.call("set_keep_alive", want_service, _mobile_bg_status_text())
+		elif want_service:
+			plugin.call("update_status", _mobile_bg_status_text())
+
+func _begin_mobile_background(now_unix: float = -1.0) -> void:
+	if not playing:
+		return
+	if is_instance_valid(touch_deck):
+		touch_deck.reset_input()
+	mobile_paused_speed = speed
+	mobile_paused_unix = Time.get_unix_time_from_system() if now_unix < 0.0 else now_unix
+	mobile_paused_day = world.day
+	mobile_paused_wallet = int(world.active().get("wallet", 0))
+	set_speed(0)
+	_sync_mobile_keep_screen_on()
+	if not test_profile and not world.succession and not world.ride().get("locked", false):
+		save_game(AUTO, true)
+
+func _resume_mobile_background(now_unix: float = -1.0) -> Dictionary:
+	var summary := {"elapsed": 0.0, "days": 0, "wallet_delta": 0, "restored_speed": 0}
+	if not playing or mobile_paused_unix <= 0.0:
+		_sync_mobile_keep_screen_on()
+		return summary
+	var cur_unix := Time.get_unix_time_from_system() if now_unix < 0.0 else now_unix
+	var elapsed := maxf(0.0, cur_unix - mobile_paused_unix)
+	var prev_speed := mobile_paused_speed
+	var start_day := mobile_paused_day
+	var start_wallet := mobile_paused_wallet
+	var already_advanced := world.day - start_day
+	mobile_paused_unix = 0.0
+	mobile_paused_speed = 0
+	summary["elapsed"] = elapsed
+	if already_advanced > 0:
+		var wallet_delta := int(world.active().get("wallet", 0)) - start_wallet
+		summary["days"] = already_advanced
+		summary["wallet_delta"] = wallet_delta
+		summary["restored_speed"] = speed
+		var mins := floori(elapsed / 60.0)
+		var secs := floori(fmod(elapsed, 60.0))
+		var dur_txt := ("%d分%d秒" % [mins, secs]) if mins > 0 else ("%d秒" % secs)
+		var sign_txt := "+¢%d" % wallet_delta if wallet_delta >= 0 else "-¢%d" % absi(wallet_delta)
+		say("后台已持续运行 %s · 推进 %d 天 · 现金 %s" % [dur_txt, already_advanced, sign_txt])
+		_sync_mobile_keep_screen_on()
+		refresh()
+		return summary
+	if mobile_bg_idle and prev_speed > 0 and elapsed >= 3.0 and not world.succession and not world.attention:
+		var vessel: Dictionary = world.ride()
+		var safe_for_fast_forward: bool = vessel.is_empty() or int(vessel.get("dock", 0)) != 0
+		if safe_for_fast_forward and not bool(vessel.get("locked", false)):
+			var rate_idx := clampi(prev_speed, 1, flight.PORT_DAYS_PER_SECOND.size() - 1)
+			var days_per_sec: float = flight.PORT_DAYS_PER_SECOND[rate_idx]
+			var target_days := mini(360, floori(elapsed * days_per_sec))
+			for _i in range(target_days):
+				if world.succession or world.attention:
+					break
+				world.tick(1)
+			var advanced := world.day - start_day
+			var wallet_delta := int(world.active().get("wallet", 0)) - start_wallet
+			summary["days"] = advanced
+			summary["wallet_delta"] = wallet_delta
+			if advanced > 0:
+				var mins := floori(elapsed / 60.0)
+				var secs := floori(fmod(elapsed, 60.0))
+				var dur_txt := ("%d分%d秒" % [mins, secs]) if mins > 0 else ("%d秒" % secs)
+				var sign_txt := "+¢%d" % wallet_delta if wallet_delta >= 0 else "-¢%d" % absi(wallet_delta)
+				var stop_txt := "（触发待决事务已暂停）" if world.attention else ("（发生继承交接）" if world.succession else "")
+				say("后台挂机 %s · 推进 %d 天 · 现金 %s%s" % [dur_txt, advanced, sign_txt, stop_txt])
+		if not world.attention and not world.succession:
+			set_speed(prev_speed)
+			summary["restored_speed"] = prev_speed
+	elif prev_speed > 0 and not world.attention and not world.succession:
+		set_speed(prev_speed)
+		summary["restored_speed"] = prev_speed
+	_sync_mobile_keep_screen_on()
+	refresh()
+	return summary
+
 func _notification(what: int) -> void:
 	if not mobile_play or not is_inside_tree():
 		return
-	if what in [NOTIFICATION_APPLICATION_PAUSED,NOTIFICATION_APPLICATION_RESUMED]:
-		mobile_background = what == NOTIFICATION_APPLICATION_PAUSED
+	if what == NOTIFICATION_APPLICATION_PAUSED:
+		mobile_background = true
+		var live_bg := playing and mobile_bg_idle and _has_active_bg_work()
+		mobile_bg_live = live_bg
+		if DisplayServer.get_name() != "headless":
+			RenderingServer.render_loop_enabled = not live_bg
 		if is_instance_valid(arena):
 			for child in arena.get_children():
 				if child is MobileModelAgent:
-					child.suspended = mobile_background
-					if not mobile_background:
-						child.request_time = Time.get_ticks_msec()
-	if what == NOTIFICATION_APPLICATION_PAUSED and playing:
-		if is_instance_valid(touch_deck):
-			touch_deck.reset_input()
-		set_speed(0)
-		if not test_profile and not world.succession and not world.ride().get("locked",false):
-			save_game(AUTO,true)
+					child.suspended = not live_bg
+		if is_instance_valid(mobile_runner):
+			mobile_runner.suspended = not live_bg
+		if live_bg:
+			if is_instance_valid(touch_deck):
+				touch_deck.reset_input()
+			mobile_paused_speed = speed
+			mobile_paused_unix = Time.get_unix_time_from_system()
+			mobile_paused_day = world.day
+			mobile_paused_wallet = int(world.active().get("wallet", 0))
+			_sync_mobile_keep_screen_on()
+			if not test_profile and not world.succession and not world.ride().get("locked", false):
+				save_game(AUTO, true)
+		elif playing:
+			_begin_mobile_background()
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		mobile_background = false
+		mobile_bg_live = false
+		if DisplayServer.get_name() != "headless":
+			RenderingServer.render_loop_enabled = true
+		if is_instance_valid(arena):
+			for child in arena.get_children():
+				if child is MobileModelAgent:
+					child.suspended = false
+					child.request_time = Time.get_ticks_msec()
+		if is_instance_valid(mobile_runner):
+			mobile_runner.suspended = false
+			mobile_runner.request_time = Time.get_ticks_msec()
+		if playing:
+			_resume_mobile_background()
+		else:
+			_sync_mobile_keep_screen_on()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		# Android can deliver the same Back gesture twice across a screen change.
 		# Count from the end as rebuilding a dock page can take a frame on a slow device.
