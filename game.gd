@@ -81,7 +81,7 @@ var last_day := -1
 var creator := {}
 var portrait: Control
 var notice_text := ""
-var quick_actions: HFlowContainer
+var quick_actions: Container
 var test_profile := false
 var agent_bridge: RefCounted
 var agent_overlay: CanvasLayer
@@ -107,6 +107,13 @@ var chip_credits: PanelContainer
 var chip_hull: PanelContainer
 var chip_fuel: PanelContainer
 var system_menu: MenuButton
+var tools_menu: MenuButton
+var drawer_rail: PanelContainer
+var rail_buttons: Dictionary = {}
+var port_bar: Container
+var port_nav_buttons: Dictionary = {}
+var was_docked_state := true
+const HudIcons = preload("res://scripts/ui/hud_icons.gd")
 var voyage_tracker: HFlowContainer
 var nav_button: Button
 var header_portrait: Control
@@ -764,6 +771,8 @@ func run_bridge() -> void:
 	if mobile_play:
 		mobile_was_docked = world.active().get("loc",0) != 0
 		side_collapsed = not mobile_was_docked
+	elif not test_profile:
+		side_collapsed = true
 	galaxy = world.ride().get("layer", false)
 	notice_text = ""
 	if not is_instance_valid(flight.game):
@@ -792,35 +801,68 @@ func run_bridge() -> void:
 	if not is_instance_valid(layout):
 		return
 	var top_card := PanelContainer.new()
-	top_card.add_theme_stylebox_override("panel", UIKit.chrome_style("bottom", UIKit.CHROME_BG, Color(0.3686, 0.7216, 0.8118, 0.55)))
+	top_card.add_theme_stylebox_override("panel", UIKit.chrome_style("bottom", UIKit.CHROME_BG, Color(0.2196, 0.7412, 0.9725, 0.45)))
 	layout.add_child(top_card)
 	var top := hbox(top_card)
 	top.add_theme_constant_override("separation", 6)
-	title(top, "星轨遗产", 18, GOLD)
 	header_portrait = Portrait.new()
-	header_portrait.custom_minimum_size = Vector2(30, 34)
+	header_portrait.custom_minimum_size = Vector2(32, 36)
 	top.add_child(header_portrait)
 	header = title(top, "", 13, INK, false)
 	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	header.clip_text = true
-	chip_credits = UIKit.stat_chip(top, "¢", "0", "gold")
-	chip_hull = UIKit.stat_chip(top, "船体", "—", "ok")
-	chip_fuel = UIKit.stat_chip(top, "燃料", "—", "info")
+	chip_credits = UIKit.gauge_chip(top, "", "0", -1.0, "gold", "credits")
+	chip_hull = UIKit.gauge_chip(top, "船体", "—", 1.0, "ok", "hull")
+	chip_fuel = UIKit.gauge_chip(top, "燃料", "—", 1.0, "info", "fuel")
+	var time_pill := HBoxContainer.new()
+	time_pill.add_theme_constant_override("separation", 2)
+	top.add_child(time_pill)
+	speed_buttons.clear()
+	var pause_btn: Button = button(time_pill, "⏸", toggle_pause, true, true)
+	pause_btn.toggle_mode = true
+	pause_btn.tooltip_text = "暂停 / 继续 (Space)"
+	pause_btn.custom_minimum_size = Vector2(30, 30)
+	speed_buttons.append(pause_btn)
+	for level in range(1, 6):
+		var sbtn: Button = button(time_pill, "%dx" % level, func(): set_speed(level), true, true)
+		sbtn.toggle_mode = true
+		sbtn.custom_minimum_size = Vector2(28, 30)
+		speed_buttons.append(sbtn)
 	audio_button = null
-	if not cli_agent_mode:
-		takeover_button = button(top, "托管: 开" if agent_bridge != null else "托管", toggle_agent_takeover)
-		takeover_button.toggle_mode = true
-		takeover_button.button_pressed = agent_bridge != null
-		takeover_button.tooltip_text = "随时开启/关闭本地 Agent 托管当前正在进行的游戏。\n会话目录：" + takeover_dir()
-		arena_button = button(top, "竞技场: 开" if (arena != null and arena.active) else "竞技场", open_arena_dialog)
-	alerts_button = UIKit.action_button(top, "✓ 正常", open_alerts_popup, "ghost")
+	takeover_button = null
+	arena_button = null
+	alerts_button = UIKit.action_button(top, "正常", open_alerts_popup, "ghost")
+	UIKit.apply_icon(alerts_button, "ok", UIKit.OK, 14)
 	alerts_button.tooltip_text = "查看舰船低血量/低燃料、空间站缺粮/封锁、就绪战争借口与待决事务。"
+	tools_menu = null
+	if not cli_agent_mode:
+		tools_menu = MenuButton.new()
+		tools_menu.text = "AI/工具 ▾"
+		tools_menu.icon = HudIcons.icon("ai", UIKit.CYAN, 14)
+		tools_menu.flat = false
+		tools_menu.focus_mode = Control.FOCUS_NONE
+		tools_menu.custom_minimum_size.y = 30
+		var tools_popup := tools_menu.get_popup()
+		tools_popup.about_to_popup.connect(func():
+			tools_popup.clear()
+			tools_popup.add_item("停止模型托管" if agent_bridge != null else "模型托管...", 1)
+			tools_popup.add_item("多 Agent 竞技场 (运行中)" if (arena != null and arena.active) else "多 Agent 竞技场...", 2)
+			tools_popup.add_separator()
+			tools_popup.add_item("作弊控制台...", 3))
+		tools_popup.id_pressed.connect(func(id: int):
+			match id:
+				1: toggle_agent_takeover()
+				2: open_arena_dialog()
+				3: open_cheat_console()
+		)
+		top.add_child(tools_menu)
 	system_menu = MenuButton.new()
 	system_menu.text = "系统 ▾"
+	system_menu.icon = HudIcons.icon("system", UIKit.DIM, 14)
 	system_menu.flat = false
 	system_menu.focus_mode = Control.FOCUS_NONE
-	system_menu.custom_minimum_size.y = 32
+	system_menu.custom_minimum_size.y = 30
 	var sys_popup := system_menu.get_popup()
 	sys_popup.about_to_popup.connect(func():
 		sys_popup.clear()
@@ -848,42 +890,13 @@ func run_bridge() -> void:
 	var flight_panel := vbox(interior)
 	flight_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	flight_panel.add_theme_constant_override("separation", 0)
-	var toolbar_card := PanelContainer.new()
-	toolbar_card.add_theme_stylebox_override("panel", UIKit.chrome_style("bottom", UIKit.CHROME_SUB))
-	flight_panel.add_child(toolbar_card)
-	var toolbar_flow := HFlowContainer.new()
-	toolbar_flow.add_theme_constant_override("h_separation", 6)
-	toolbar_flow.add_theme_constant_override("v_separation", 4)
-	toolbar_card.add_child(toolbar_flow)
-	var toolbar := hbox(toolbar_flow)
-	toolbar.add_theme_constant_override("separation", 3)
-	speed_buttons.clear()
-	var pause_btn: Button = button(toolbar, "暂停", toggle_pause, true, true)
-	pause_btn.toggle_mode = true
-	speed_buttons.append(pause_btn)
-	for level in range(1, 6):
-		var sbtn: Button = button(toolbar, "%dx" % level, func(): set_speed(level), true, true)
-		sbtn.toggle_mode = true
-		speed_buttons.append(sbtn)
-	jump_button = button(toolbar, "跃迁 M", flight.change_layer)
-	chart_button = button(toolbar, "星图 C", toggle_system_chart)
-	button(toolbar, "战略地图", func(): open_strategic_map("strategic"))
-	if not cli_agent_mode:
-		var cheats := button(toolbar_flow, "作弊", open_cheat_console)
-		cheats.custom_minimum_size = Vector2(56, 40 if mobile_play else 32)
-	status = title(toolbar_flow, "", 13, GOLD, false)
-	status.custom_minimum_size.x = 180
-	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	status.clip_text = true
 	voyage_tracker = preload("res://scripts/ui/voyage_tracker.gd").new()
 	flight_panel.add_child(voyage_tracker)
 	voyage_tracker.setup(self)
 	var stage_wrap := Control.new()
 	stage_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	stage_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	stage_wrap.custom_minimum_size = Vector2(560,235) if mobile_play else Vector2(610,420)
+	stage_wrap.custom_minimum_size = Vector2(560,235) if mobile_play else Vector2(520,380)
 	flight_panel.add_child(stage_wrap)
 	canvas = Sector.new()
 	canvas.game = self
@@ -899,14 +912,14 @@ func run_bridge() -> void:
 	dock_view.stage.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	stage_wrap.add_child(dock_view.stage)
 	toast_panel = PanelContainer.new()
-	toast_panel.add_theme_stylebox_override("panel", UIKit._card_style(GOLD, Color(0.035, 0.067, 0.114, 0.94)))
+	toast_panel.add_theme_stylebox_override("panel", UIKit._card_style(GOLD, Color(0.047, 0.055, 0.075, 0.96)))
 	toast_panel.anchor_left = 0.5
 	toast_panel.anchor_right = 0.5
 	toast_panel.anchor_top = 0.0
 	toast_panel.anchor_bottom = 0.0
-	toast_panel.offset_left = -190
+	toast_panel.offset_left = -210
 	toast_panel.offset_top = 12
-	toast_panel.offset_right = 190
+	toast_panel.offset_right = 210
 	toast_panel.offset_bottom = 54
 	toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	toast_panel.hide()
@@ -920,19 +933,53 @@ func run_bridge() -> void:
 		touch_deck = preload("res://scripts/ui/touch_flight.gd").new()
 		touch_deck.game = self
 		flight_panel.add_child(touch_deck)
+	var dock_wrap := MarginContainer.new()
+	dock_wrap.add_theme_constant_override("margin_left", 12)
+	dock_wrap.add_theme_constant_override("margin_right", 12)
+	dock_wrap.add_theme_constant_override("margin_top", 4)
+	dock_wrap.add_theme_constant_override("margin_bottom", 6)
+	flight_panel.add_child(dock_wrap)
 	dock_card = PanelContainer.new()
-	dock_card.add_theme_stylebox_override("panel", UIKit.chrome_style("top", UIKit.CHROME_SUB))
-	flight_panel.add_child(dock_card)
-	quick_actions = HFlowContainer.new()
-	quick_actions.add_theme_constant_override("h_separation", 5)
-	quick_actions.add_theme_constant_override("v_separation", 4)
-	dock_card.add_child(quick_actions)
+	dock_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL if mobile_play else Control.SIZE_SHRINK_CENTER
+	dock_card.add_theme_stylebox_override("panel", UIKit.floating_glass(8, 12, 6))
+	dock_wrap.add_child(dock_card)
+	var dock_stack := vbox(dock_card)
+	dock_stack.add_theme_constant_override("separation", 0)
+	if mobile_play:
+		quick_actions = HFlowContainer.new()
+		quick_actions.add_theme_constant_override("h_separation", 6)
+		quick_actions.add_theme_constant_override("v_separation", 4)
+		quick_actions.alignment = FlowContainer.ALIGNMENT_CENTER
+	else:
+		var qa_box := HBoxContainer.new()
+		qa_box.add_theme_constant_override("separation", 6)
+		quick_actions = qa_box
+	dock_stack.add_child(quick_actions)
 	dock_action_btn = button(quick_actions, "停靠 / 离港  E", flight.dock)
+	UIKit.apply_icon(dock_action_btn, "dock", UIKit.INK, 15)
 	nav_button = button(quick_actions, key_caption("直达导航","N"), open_station_navigator)
+	UIKit.apply_icon(nav_button, "nav", UIKit.CYAN, 15)
 	nav_button.tooltip_text = "选择星区中任意已知空间站，自动规划本星系或跨星系超空间直达航线。"
-	button(quick_actions, key_caption("采矿 / 打捞","G"), flight.salvage)
+	chart_button = button(quick_actions, key_caption("星图","C"), toggle_system_chart)
+	UIKit.apply_icon(chart_button, "chart", UIKit.CYAN, 15)
+	var map_btn := button(quick_actions, "战略地图", func(): open_strategic_map("strategic"))
+	UIKit.apply_icon(map_btn, "map", UIKit.INK, 15)
+	jump_button = button(quick_actions, key_caption("跃迁","M"), flight.change_layer)
+	UIKit.apply_icon(jump_button, "jump", UIKit.GOLD, 15)
+	var mine_btn := button(quick_actions, key_caption("采矿","G"), flight.salvage)
+	UIKit.apply_icon(mine_btn, "mine", UIKit.INK, 15)
+	autopilot_button = button(quick_actions, key_caption("战斗AI: 关","U"), toggle_autopilot)
+	UIKit.apply_icon(autopilot_button, "combat", UIKit.INK, 15)
+	autopilot_button.toggle_mode = true
+	autopilot_button.tooltip_text = "开启后由 AI 接管旗舰的实时战斗走位、护盾、技能与开火（按 U 或移动键随时切换）。"
+	tactic_button = button(quick_actions, "战术: %s" % COMBAT_TACTICS[combat_tactic], cycle_combat_tactic)
+	tactic_button.tooltip_text = "切换旗舰战斗托管战术：激进突击 / 稳健接战 / 游击拉扯 / 护盾抗线 / 避战撤离。"
+	tactic_button.visible = autopilot
+	tactics_button = button(quick_actions, key_caption("战术","Tab"), toggle_tactics)
+	UIKit.apply_icon(tactics_button, "tactics", UIKit.INK, 15)
 	var maint_menu := MenuButton.new()
 	maint_menu.text = "维护 ▾"
+	maint_menu.icon = HudIcons.icon("maint", UIKit.DIM, 14)
 	maint_menu.flat = false
 	maint_menu.focus_mode = Control.FOCUS_NONE
 	maint_menu.custom_minimum_size.y = 32
@@ -946,13 +993,36 @@ func run_bridge() -> void:
 		elif id == 2:
 			flight.tow())
 	quick_actions.add_child(maint_menu)
-	autopilot_button = button(quick_actions, key_caption("战斗托管: 关","U"), toggle_autopilot)
-	autopilot_button.toggle_mode = true
-	autopilot_button.tooltip_text = "开启后由 AI 接管旗舰的实时战斗走位、护盾、技能与开火（按 U 或移动键随时切换）。"
-	tactic_button = button(quick_actions, "战术: %s" % COMBAT_TACTICS[combat_tactic], cycle_combat_tactic)
-	tactic_button.tooltip_text = "切换旗舰战斗托管战术：激进突击 / 稳健接战 / 游击拉扯 / 护盾抗线 / 避战撤离。"
-	tactic_button.visible = autopilot
-	tactics_button = button(quick_actions, key_caption("战术","Tab"), toggle_tactics)
+	if mobile_play:
+		var pb_flow := HFlowContainer.new()
+		pb_flow.add_theme_constant_override("h_separation", 6)
+		pb_flow.add_theme_constant_override("v_separation", 4)
+		pb_flow.alignment = FlowContainer.ALIGNMENT_CENTER
+		port_bar = pb_flow
+	else:
+		var pb_box := HBoxContainer.new()
+		pb_box.add_theme_constant_override("separation", 6)
+		port_bar = pb_box
+	dock_stack.add_child(port_bar)
+	port_nav_buttons.clear()
+	for spec in [
+		["welcome", "总览", "port"],
+		["market", "市场", "market"],
+		["yard", "船坞", "yard"],
+		["refit", "改装", "refit"],
+		["people", "联络", "contacts"],
+	]:
+		var pkey: String = spec[0]
+		var pbtn := button(port_bar, spec[1], func(): dock_view.open_section(pkey))
+		UIKit.apply_icon(pbtn, spec[2], UIKit.INK, 15)
+		pbtn.toggle_mode = true
+		port_nav_buttons[pkey] = pbtn
+	var port_chart_btn := button(port_bar, key_caption("星图","C"), toggle_system_chart)
+	UIKit.apply_icon(port_chart_btn, "chart", UIKit.CYAN, 15)
+	var port_map_btn := button(port_bar, "战略地图", func(): open_strategic_map("strategic"))
+	UIKit.apply_icon(port_map_btn, "map", UIKit.INK, 15)
+	var undock_btn := UIKit.action_button(port_bar, key_caption("离港起飞","E"), flight.dock, "primary")
+	UIKit.apply_icon(undock_btn, "undock", Color("fff0d4"), 15)
 	tactics = hbox(flight_panel)
 	button(tactics,"旗舰自动攻击",func():
 		say("旗舰已接令攻击 #%d。" % selected_target if flight.attack_target(selected_target) else "先右键选择本地可见舰船。"))
@@ -978,6 +1048,9 @@ func run_bridge() -> void:
 		keys_btn.text = "触屏操作"
 	keys_btn.toggle_mode = true
 	location_banner = title(keys_row, "", 12, GOLD, false)
+	status = title(keys_row, "", 12, UIKit.CYAN, false)
+	status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	status.clip_text = true
 	footer = title(keys_row, "", 12, DIM, false)
 	footer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -987,6 +1060,37 @@ func run_bridge() -> void:
 		watch_ship_id = 0
 		refresh())
 	watch_button.hide()
+	drawer_rail = PanelContainer.new()
+	drawer_rail.add_theme_stylebox_override("panel", UIKit.chrome_style("left", UIKit.CHROME_BG))
+	drawer_rail.visible = side_collapsed
+	interior.add_child(drawer_rail)
+	var rail_col := vbox(drawer_rail)
+	rail_col.add_theme_constant_override("separation", 6)
+	rail_buttons.clear()
+	var tab_icons := {
+		"港口": "port",
+		"人物": "person",
+		"资产": "assets",
+		"疆域": "territory",
+		"纪事": "chronicle",
+		"事务": "affairs",
+	}
+	for label in ["港口", "人物", "资产", "疆域", "纪事", "事务"]:
+		var rbtn := UIKit.action_button(rail_col, label, func():
+			system_chart = false
+			tab = label
+			if tab == "人物":
+				hud.dossier.person_id = 0
+			if tab == "事务" and Society.pending_count(world) > 0:
+				campaign_panel.section = 0
+			if side_collapsed:
+				toggle_side_panel()
+			else:
+				refresh(), "ghost")
+		UIKit.apply_icon(rbtn, tab_icons.get(label, "port"), UIKit.INK, 15)
+		rbtn.custom_minimum_size = Vector2(78, 36)
+		rbtn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		rail_buttons[label] = rbtn
 	side_panel = preload("res://scripts/ui/side_panel.tscn").instantiate()
 	if mobile_play:
 		side_panel.custom_minimum_size.x = 420
@@ -1008,6 +1112,7 @@ func run_bridge() -> void:
 		if label == "事务":
 			campaign_button = tab_button
 	body = side_panel.get_node("Column/Scroll/Body")
+	was_docked_state = not world.ride().is_empty() and world.ride().get("dock", 0) != 0
 	refresh()
 
 func update_campaign_button() -> void:
@@ -1592,6 +1697,8 @@ func toggle_side_panel() -> void:
 	side_collapsed = not side_collapsed
 	if is_instance_valid(side_panel):
 		side_panel.visible = not side_collapsed
+	if is_instance_valid(drawer_rail):
+		drawer_rail.visible = side_collapsed
 	if is_instance_valid(side_toggle):
 		side_toggle.text = "展开面板" if side_collapsed else "收起面板"
 
@@ -1922,11 +2029,13 @@ func update_header() -> void:
 		var hp_val := ceili(vessel.hp)
 		var hp_ratio := float(vessel.hp) / maxf(1.0, float(max_hp))
 		var hp_tone := "danger" if hp_ratio < 0.4 else ("warn" if hp_ratio < 0.75 else "ok")
-		UIKit.update_stat_chip(chip_hull, "%d/%d" % [hp_val, max_hp], hp_tone, "船体")
+		UIKit.update_gauge_chip(chip_hull, "%d/%d" % [hp_val, max_hp], hp_ratio, hp_tone, "船体")
 		var fuel_val := floori(vessel.fuel)
+		var max_fuel := float(Hulls.MODELS[vessel.kind].get("fuel_tank", 60))
+		var fuel_ratio := float(vessel.fuel) / maxf(1.0, max_fuel)
 		var free_cargo := world.cargo_free(vessel)
 		var fuel_tone := "danger" if fuel_val < 10 else ("warn" if fuel_val < 22 else "info")
-		UIKit.update_stat_chip(chip_fuel, "%d · 余仓%d" % [fuel_val, free_cargo], fuel_tone, "燃料")
+		UIKit.update_gauge_chip(chip_fuel, "%d · 仓%d" % [fuel_val, free_cargo], fuel_ratio, fuel_tone, "燃料")
 		if is_instance_valid(chip_hull): chip_hull.show()
 		if is_instance_valid(chip_fuel): chip_fuel.show()
 	elif actor.has("transit_ship"):
@@ -1936,32 +2045,47 @@ func update_header() -> void:
 	else:
 		if is_instance_valid(chip_hull): chip_hull.hide()
 		if is_instance_valid(chip_fuel): chip_fuel.hide()
-	UIKit.update_stat_chip(chip_credits, str(actor.get("wallet", 0)), "gold", "¢")
+	UIKit.update_gauge_chip(chip_credits, str(actor.get("wallet", 0)), -1.0, "gold")
 	header.text = "%s · %s (%s) · %s" % [world.date_label(), world.name_of(world.player), world.flag_name(actor.get("flag", -1)), hull]
 	var location: String = "超空间航行" if galaxy else world.systems[current_system()].name
-	var wp_txt := ("  ·  航点: " + waypoint_label) if waypoint_live and not waypoint_label.is_empty() else ""
-	status.text = "%s  |  %s%s" % [location, ("已暂停" if speed == 0 else "%dx" % speed), wp_txt]
+	var wp_txt := (" · 航点: " + waypoint_label) if waypoint_live and not waypoint_label.is_empty() else ""
+	status.text = "%s · %s%s" % [location, ("已暂停" if speed == 0 else "%dx" % speed), wp_txt]
 	for i in range(speed_buttons.size()):
 		if is_instance_valid(speed_buttons[i]):
 			speed_buttons[i].button_pressed = (speed == i)
 	if vessel.get("locked", false):
-		status.text += "  [交火锁定]"
+		status.text += " [交火锁定]"
+	if is_instance_valid(tools_menu):
+		var ai_active: bool = agent_bridge != null or (arena != null and bool(arena.active))
+		tools_menu.text = "AI 运行中 ▾" if ai_active else "AI/工具 ▾"
+		tools_menu.icon = HudIcons.icon("ai", UIKit.GOLD if ai_active else UIKit.CYAN, 14)
+		tools_menu.add_theme_color_override("font_color", UIKit.GOLD if ai_active else UIKit.INK)
 	if is_instance_valid(alerts_button):
 		var alert_list := _collect_alerts()
 		if alert_list.is_empty():
-			alerts_button.text = "✓ 正常"
+			alerts_button.text = "正常"
 			alerts_button.add_theme_color_override("font_color", UIKit.OK)
+			UIKit.apply_icon(alerts_button, "ok", UIKit.OK, 14)
 		else:
-			alerts_button.text = "⚠ %d" % alert_list.size()
+			alerts_button.text = "%d" % alert_list.size()
 			alerts_button.add_theme_color_override("font_color", UIKit.WARN)
+			UIKit.apply_icon(alerts_button, "alert", UIKit.WARN, 14)
 	if is_instance_valid(dock_action_btn) and not vessel.is_empty():
 		var near_pid := flight.nearby_port(vessel)
 		if vessel.get("dock", 0) != 0:
 			dock_action_btn.text = key_caption("离港","E")
 		elif near_pid > 0 and world.ports.has(near_pid):
 			dock_action_btn.text = key_caption("停靠 %s" % world.ports[near_pid].name,"E")
+			dock_action_btn.add_theme_stylebox_override("normal", UIKit._variant_style("primary", "normal"))
+			dock_action_btn.add_theme_stylebox_override("hover", UIKit._variant_style("primary", "hover"))
+			dock_action_btn.add_theme_color_override("font_color", Color("fff0d4"))
+			UIKit.apply_icon(dock_action_btn, "dock", Color("fff0d4"), 15)
 		else:
 			dock_action_btn.text = key_caption("停靠 / 离港","E")
+			dock_action_btn.remove_theme_stylebox_override("normal")
+			dock_action_btn.remove_theme_stylebox_override("hover")
+			dock_action_btn.remove_theme_color_override("font_color")
+			UIKit.apply_icon(dock_action_btn, "dock", UIKit.INK, 15)
 	if is_instance_valid(tabs):
 		update_campaign_button()
 		var ship_count := 0
@@ -1971,7 +2095,13 @@ func update_header() -> void:
 		for btn in tabs.get_children():
 			if btn is Button and (btn.text == "资产" or btn.text.begins_with("资产 (")):
 				btn.text = "资产 (%d)" % ship_count if ship_count > 0 else "资产"
-	jump_button.text = key_caption("跃入星系" if galaxy else "引力点跃迁","M")
+		if rail_buttons.has("事务") and is_instance_valid(rail_buttons["事务"]):
+			var pc := Society.pending_count(world)
+			rail_buttons["事务"].text = "事务 (%d)" % pc if pc > 0 else "事务"
+			UIKit.apply_icon(rail_buttons["事务"], "affairs", UIKit.WARN if pc > 0 else UIKit.INK, 15)
+		if rail_buttons.has("资产") and is_instance_valid(rail_buttons["资产"]):
+			rail_buttons["资产"].text = "资产 (%d)" % ship_count if ship_count > 0 else "资产"
+	jump_button.text = key_caption("跃入星系" if galaxy else "跃迁","M")
 	jump_button.tooltip_text = "靠近星系信标后跃入。" if galaxy else "离港后前往恒星附近的引力点；必须进入 %d 范围。" % Celestial.JUMP_RANGE
 	if is_instance_valid(voyage_tracker):
 		voyage_tracker.update()
@@ -2010,6 +2140,12 @@ func refresh() -> void:
 		sidebar_page += "/%d/%s" % [dock_view.station_id, dock_view.mode]
 		if dock_view.mode == "yard":
 			sidebar_page += "/%d" % Hulls.MODELS[dock_view.model_id].size
+	if docked != was_docked_state:
+		was_docked_state = docked
+		if not test_profile:
+			var want_open: bool = docked or world.active().has("transit_ship")
+			if side_collapsed == want_open:
+				toggle_side_panel()
 	if mobile_play and docked != mobile_was_docked:
 		mobile_was_docked = docked
 		var show_panel: bool = docked or world.active().has("transit_ship")
@@ -2018,15 +2154,23 @@ func refresh() -> void:
 	if galaxy or world.succession:
 		system_chart = false
 	chart_button.visible = not galaxy and not world.succession
-	chart_button.text = key_caption(("返回港口" if docked else "返回近景") if system_chart else "本星系星图","C")
+	chart_button.text = key_caption(("返回港口" if docked else "返回近景") if system_chart else "星图","C")
 	canvas.chart_mode = system_chart
 	canvas.set("chart_selected",chart_target)
 	tactics_button.visible = not galaxy and not world.succession
 	if docked or galaxy or world.succession:
 		set_tactics(false)
 	quick_actions.visible = not docked and not tactics.visible
+	if is_instance_valid(port_bar):
+		port_bar.visible = docked and not world.succession and not system_chart
+		for pkey in port_nav_buttons:
+			var pbtn: Button = port_nav_buttons[pkey]
+			if is_instance_valid(pbtn):
+				var active_p: bool = dock_view.mode == pkey
+				pbtn.button_pressed = active_p
+				UIKit.style_tab_button(pbtn, active_p)
 	if is_instance_valid(dock_card):
-		dock_card.visible = quick_actions.visible
+		dock_card.visible = quick_actions.visible or (is_instance_valid(port_bar) and port_bar.visible)
 	if is_instance_valid(touch_deck):
 		touch_deck.visible = agent_bridge == null and not docked and not tactics.visible and not system_chart and not world.succession and watch_ship_id == 0 and not world.ride().is_empty()
 	if world.succession:

@@ -195,7 +195,7 @@ func run() -> void:
 	if not await click(find_button(game.body,"返回人物列表")):
 		finish()
 		return
-	if not await click(find_button(game.tabs,"资产")) or not await click(find_button(game.body,"股权与分红")):
+	if not await click(find_button(game.tabs,"资产")) or not await click(find_button(game.body,"公司")):
 		finish()
 		return
 	var overview: Dictionary = world.Equity.overview(world,company)

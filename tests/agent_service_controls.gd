@@ -60,9 +60,11 @@ func run() -> void:
 	game.run_bridge()
 	await process_frame
 	var money := int(world.active().wallet)
-	var open := find_button(game,"作弊")
-	if check(open != null, "player has a clickable console entry"):
-		await click(root, open)
+	var open: MenuButton = game.tools_menu
+	if check(open != null and open.is_visible_in_tree(), "player has a clickable AI/tools menu entry"):
+		open.get_popup().about_to_popup.emit()
+		open.get_popup().id_pressed.emit(3)
+		await process_frame
 		var dialogs: Array[Node] = game.find_children("*","AcceptDialog",true,false)
 		if check(not dialogs.is_empty(), "pointer opens the player console"):
 			var dialog: AcceptDialog = dialogs.back()

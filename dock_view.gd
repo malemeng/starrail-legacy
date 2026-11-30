@@ -13,6 +13,9 @@ const Hulls = preload("res://hull_catalog.gd")
 const UIKit = preload("res://scripts/ui/ui_kit.gd")
 const StationDesigner = preload("res://scripts/ui/station_designer.gd")
 const StationPicker = preload("res://scripts/ui/station_picker.gd")
+const StationArt = preload("res://scripts/ui/station_art.gd")
+const HudIcons = preload("res://scripts/ui/hud_icons.gd")
+const CargoIcons = preload("res://scripts/ui/cargo_icons.gd")
 
 var game
 var mode := "welcome"
@@ -74,6 +77,10 @@ func open_section(key: String) -> void:
 	mode = key
 	topic = ""
 	game.tab = "港口"
+	if not game.test_profile:
+		var need_side := key != "welcome"
+		if game.side_collapsed == need_side:
+			game.toggle_side_panel()
 	game.refresh()
 
 func section(key: String, caption: String, row: Control) -> void:
@@ -148,25 +155,59 @@ func paint(station: Dictionary) -> void:
 					description += "\n地表每六日可入库　" + "　".join(harvest)
 		elif station.id == Story.origin(world):
 			description = "透过闸门能看见蓝弧巨行星。航务官守着泊位账本，机库工人正在校准停靠的船。"
-		game.title(flow, description, 17, Color("dee5e1"), true)
+		var overview_card := UIKit.card(flow, Color.TRANSPARENT, false)
+		var split: HBoxContainer = game.hbox(overview_card)
+		split.add_theme_constant_override("separation", 18)
+		# Left: Station visual & identity
+		var st_col: HBoxContainer = game.hbox(split)
+		st_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		st_col.add_theme_constant_override("separation", 12)
+		var st_tex := StationArt.station_texture(
+			str(station.get("station_model", "ring")),
+			int(station.get("level", 1)),
+			world.flag_color(station.get("flag", -1)),
+			station.build > 0,
+			false
+		)
+		UIKit.thumb_frame(st_col, st_tex, Vector2(78, 78))
+		var hero_info: VBoxContainer = game.vbox(st_col)
+		hero_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hero_info.add_theme_constant_override("separation", 6)
+		game.title(hero_info, description, 13, UIKit.INK, true)
+		var hero_badges := HFlowContainer.new()
+		hero_badges.add_theme_constant_override("h_separation", 6)
+		hero_badges.add_theme_constant_override("v_separation", 4)
+		hero_info.add_child(hero_badges)
+		var catalog = Economy.StationCatalog
+		UIKit.badge(hero_badges, catalog.tier_title(station), "gold")
+		UIKit.badge(hero_badges, "槽位 %d/%d" % [station.modules.size(), catalog.slot_cap(station)], "dim")
+		UIKit.badge(hero_badges, "人口 %d" % int(station.get("population", 0)), "dim")
+		if mode == "welcome" and not station.has("planet_index"):
+			UIKit.action_button(hero_info, "空间站管理", func(): StationDesigner.open(game, "manage", station), "ghost")
+		# Right: Docked Flagship compact precision telemetry
 		var lead_ship: Dictionary = world.ride()
 		if mode == "welcome" and not lead_ship.is_empty() and lead_ship.dock == station.id:
-			var ship_strip := HFlowContainer.new()
-			ship_strip.add_theme_constant_override("h_separation", 6)
-			ship_strip.add_theme_constant_override("v_separation", 4)
-			flow.add_child(ship_strip)
+			var sep := VSeparator.new()
+			split.add_child(sep)
+			var ship_row: HBoxContainer = game.hbox(split)
+			ship_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ship_row.add_theme_constant_override("separation", 12)
+			UIKit.thumb_frame(ship_row, Art.ship(lead_ship.kind), Vector2(88, 60))
+			var ship_col: VBoxContainer = game.vbox(ship_row)
+			ship_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ship_col.add_theme_constant_override("separation", 5)
+			game.title(ship_col, "停泊旗舰 · #%d %s" % [lead_ship.id, world.HULLS[lead_ship.kind]], 14, UIKit.INK)
 			var max_hp := int(world.HULL_HP[lead_ship.kind])
 			var hp_ratio := float(lead_ship.hp) / maxf(1.0, float(max_hp))
-			UIKit.stat_chip(ship_strip, "停泊旗舰", "#%d %s" % [lead_ship.id, world.HULLS[lead_ship.kind]], "ink")
-			UIKit.stat_chip(ship_strip, "船体", "%d/%d" % [ceili(lead_ship.hp), max_hp], "danger" if hp_ratio < 0.4 else ("warn" if hp_ratio < 0.85 else "ok"))
-			UIKit.stat_chip(ship_strip, "燃料", "%d" % floori(lead_ship.fuel), "danger" if lead_ship.fuel < 10 else ("warn" if lead_ship.fuel < 25 else "info"))
-			UIKit.stat_chip(ship_strip, "货舱余量", "%d" % world.cargo_free(lead_ship), "info")
-		if mode == "welcome" and not station.has("planet_index"):
-			var catalog = Economy.StationCatalog
-			game.button(flow,"空间站管理（%s · %d/%d槽）" % [catalog.tier_title(station), station.modules.size(), catalog.slot_cap(station)],func(): StationDesigner.open(game,"manage",station))
+			var max_fuel := maxf(float(lead_ship.fuel), float(Hulls.MODELS[lead_ship.kind].get("fuel_tank", 100)))
+			var max_cargo := int(world.HULL_CARGO[lead_ship.kind])
+			var used_cargo := maxi(0, max_cargo - world.cargo_free(lead_ship))
+			UIKit.meter(ship_col, "船体", float(lead_ship.hp), float(max_hp), "danger" if hp_ratio < 0.4 else ("warn" if hp_ratio < 0.85 else "ok"), "%d/%d" % [ceili(lead_ship.hp), max_hp])
+			UIKit.meter(ship_col, "燃料", float(lead_ship.fuel), max_fuel, "danger" if lead_ship.fuel < 10 else ("warn" if lead_ship.fuel < 25 else "info"), "%d/%d" % [floori(lead_ship.fuel), roundi(max_fuel)])
+			UIKit.meter(ship_col, "货舱", float(used_cargo), float(maxi(1, max_cargo)), "gold" if used_cargo >= max_cargo else "info", "%d/%d" % [used_cargo, max_cargo])
 	var places: HBoxContainer = stage.get_node("Margins/Content/Places")
 	game.clear(places)
-	section("welcome", "返回泊位" if game.mobile_play and mode != "welcome" else "泊位", places)
+	places.visible = false
 	if station.get("landing_only",false) or station.build > 0:
 		return
 	section("market", "货栈", places)

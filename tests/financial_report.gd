@@ -73,7 +73,7 @@ func run() -> void:
 	game.tab = "资产"
 	game.refresh()
 	for node in game.body.find_children("*","Button",true,false):
-		if node.text == "船队与空间站收支简报":
+		if node.text == "财报":
 			node.pressed.emit()
 			break
 	check(game.hud.report_open and game.body.find_children("*","OptionButton",true,false).size() == 1,"the asset screen opens the actual reporting controls")
